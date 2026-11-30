@@ -112,12 +112,32 @@ python groma.py --root "C:/my-project" web --port 8787
 
 ## 桌面壳与安装包（Windows）
 
+### 普通用户：两条安装路径（GitHub Releases）
+
+**推荐——安装器**：从 [Releases](https://github.com/rultrix/groma/releases/latest) 下载
+`install-groma.exe`，双击安装（免管理员，装到 `%LOCALAPPDATA%\Programs\Groma`），
+从开始菜单或桌面图标启动——窗口 + 托盘，无需 Python。
+exe 未签名，首次运行 SmartScreen 会提示"未知发布者"：点「更多信息 → 仍要运行」。
+
+**免安装——zip**：下载 `groma-<版本>-windows-x64.zip`（用 `SHA256SUMS.txt` 校验）解压。
+⚠ zip 里的 `groma\groma.exe` 是**命令行入口，双击不会有窗口**——请从终端启动：
+
 ```bash
-.venv/Scripts/pip install pywebview pystray pillow pyinstaller
-python groma.py --root "C:/my-project" shell --port 8787   # 窗口 + 托盘，一个进程
+groma\groma.exe shell --root "C:/my-project"   # 窗口 + 托盘，一个进程
+groma\groma.exe web   --root "C:/my-project"   # 只起本地网页
 ```
 
-构建安装包（两条 spec 都在仓里，可复现）：
+两个包内容同源（同一次构建），装哪个都能用；不确定就选安装器。
+卸载走「设置 → 应用」，不删工作区里的 `.groma/`（那是用户数据）。
+
+### 开发者：从源码构建
+
+```bash
+.venv/Scripts/pip install pywebview pystray pillow pyinstaller
+python groma.py --root "C:/my-project" shell --port 8787   # 源码直接跑桌面壳
+```
+
+构建发布物（两条 spec 都在仓里，可复现）：
 
 ```bash
 .venv/Scripts/python.exe -m PyInstaller --noconfirm --clean groma.spec          # -> dist/groma/（onedir）
@@ -125,8 +145,7 @@ cp VERSION dist/groma/VERSION
 .venv/Scripts/python.exe -m PyInstaller --noconfirm --clean install-groma.spec  # -> dist/install-groma.exe
 ```
 
-安装到 `%LOCALAPPDATA%\Programs\Groma`，免管理员；卸载不删工作区里的 `.groma/`（那是用户数据）。
-macOS 的窗口与托盘未测（`NOT_TESTED`）。exe 未签名，首次运行会有 SmartScreen 提示。
+macOS 的窗口与托盘未测（`NOT_TESTED`）。
 
 ## 从 wb 迁移
 
