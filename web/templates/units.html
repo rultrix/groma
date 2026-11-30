@@ -247,7 +247,7 @@
     <div class="muted" style="margin-top:10px">
       本协作主题暂无待处理的接力时机。规则：新 harness 首会话 / 角色切换出现时，铸对应类型的简报并只投给接棒的一侧。
       {% if block.latest_member %}
-      <div style="margin-top:4px">还没发生过换棒——本工作区最近 {{ block.latest_member.streak }} 场都是同一 harness <code>{{ block.latest_member.source or "？" }}</code>。</div>
+      <div style="margin-top:4px">还没发生过换棒——本工作区最近 {{ block.latest_member.streak }} 场都是同一 harness <code>{{ block.latest_member.harness or "？" }}</code>。</div>
       {% endif %}
     </div>
     {% endif %}

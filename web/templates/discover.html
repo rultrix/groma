@@ -110,8 +110,10 @@
         <td>{% if not root.exists %}<span class="muted">无</span>{% else %}{{ root.files }} 个转写文件{% endif %}</td>
         <td>
           {% if root.exists and not root.declared_include %}
+          {# 登记名默认=该根的 harness（canonical 工具名），不拼采集子树：子树是数据形态不是身份，
+             拼进去会让同一个工具按根数长出多个名字。`include` 照旧单独提交，名字只作来源注记。 #}
           <form method="post" action="{{ url_for('discover_add') }}" style="display:inline">
-            <input type="hidden" name="name" value="{{ root.family }}-{{ root.subroot|replace('/', '-') }}">
+            <input type="hidden" name="name" value="{{ root.harness }}">
             <input type="hidden" name="path" value="{{ root.home_path }}">
             <input type="hidden" name="include" value="{{ root.subroot }}">
             <input type="hidden" name="harness" value="{{ root.harness }}">

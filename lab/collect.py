@@ -200,6 +200,18 @@ def collect_to_vault(root: Path, digest: dict) -> dict:
                     vault_root, harness, session_key, abs_path,
                     rel=file["path"], agent_id=agent_id
                 )
+            elif harness == "zcode":
+                from . import zcode_db
+                db_path = zcode_db.locate_db(Path(source["path"]))
+                if not db_path:
+                    continue
+                session_id = file["path"].removeprefix("db/")
+                rows = zcode_db.message_rows(db_path, session_id)
+                if not rows:
+                    continue
+                result = vault_mod.extract_zcode_session(
+                    vault_root, session_key, rows, harness=harness, agent_id=agent_id
+                )
             else:
                 from . import qoder_db
                 db_path = qoder_db.locate_db(Path(source["path"]))

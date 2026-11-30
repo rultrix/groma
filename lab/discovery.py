@@ -17,6 +17,7 @@ from .qoder_db import session_inventory
 from .sources import load_sources
 from .state import normalise_path
 from .workspace import load_unit
+from .zcode_db import locate_db as locate_zcode_db, session_inventory as zcode_inventory
 
 EXCLUDED_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".groma", ".wb"}
 MAX_FILES = 5000
@@ -26,6 +27,7 @@ CANDIDATES = [
     {"name": "codex", "harness": "codex", "root": "~/.codex", "include": "sessions"},
     {"name": "claude", "harness": "claude-code", "root": "~/.claude", "include": "projects"},
     {"name": "cursor", "harness": "cursor", "root": "~/.cursor", "include": None},
+    {"name": "zcode", "harness": "zcode", "root": "~/.zcode/cli", "include": "rollout"},
 ]
 
 
@@ -57,12 +59,12 @@ def _roots(workspace: str | list[str]) -> list[str]:
     return [workspace] if isinstance(workspace, str) else list(workspace)
 
 
-def _unit_agents(roots: list[str]) -> list[dict]:
+def _unit_agents(roots: list[str], harnesses: list[str]) -> list[dict]:
     """Agent rows for the whole Unit: primary once, sub-agents merged by name."""
     order: list[tuple[str, str]] = []
     seen = set()
     for r in roots:
-        for record in build_agents(Path(r), ["qoder-cn"]):
+        for record in build_agents(Path(r), harnesses):
             key = (record["name"], record["kind"])
             if key not in seen:
                 seen.add(key)
@@ -91,7 +93,50 @@ def _qoder_breakdown(unit_root: Path, root: Path, workspace: str | list[str]) ->
         per_agent[label] = per_agent.get(label, 0) + 1
 
     agents = []
-    for record in _unit_agents(norm):
+    for record in _unit_agents(norm, ["qoder-cn"]):
+        if record["kind"] == "primary":
+            count = per_agent.pop("__default__", 0)
+        else:
+            count = per_agent.pop(record["name"], 0)
+        agents.append({**record, "sessions": count})
+    for leftover, count in per_agent.items():
+        agents.append({"name": leftover, "kind": "unregistered", "sessions": count})
+    return {
+        "total": len(inventory),
+        "inside": inside,
+        "outside": outside,
+        "no_cwd": no_cwd,
+        "agents": agents,
+        "breakdown": "database",
+    }
+
+
+def _zcode_breakdown(unit_root: Path, root: Path, workspace: str | list[str]) -> dict | None:
+    """Session counts straight from ZCode's database, same shape as qoder's."""
+    db = locate_zcode_db(root)
+    if db is None:
+        return None
+    inventory = zcode_inventory(db, with_stats=False)
+    if not inventory:
+        return None
+    norm = [normalise_path(r) for r in _roots(workspace)]
+    inside = outside = no_cwd = 0
+    per_agent: dict[str, int] = {}
+    for session in inventory:
+        where = session.get("workspace")
+        if not where:
+            no_cwd += 1
+            continue
+        current = normalise_path(where)
+        if not any(current == r or current.startswith(r + "/") for r in norm):
+            outside += 1
+            continue
+        inside += 1
+        label = session.get("sub_agent_type") or "__default__"
+        per_agent[label] = per_agent.get(label, 0) + 1
+
+    agents = []
+    for record in _unit_agents(norm, ["zcode"]):
         if record["kind"] == "primary":
             count = per_agent.pop("__default__", 0)
         else:
@@ -149,6 +194,8 @@ def discover(unit_root: Path, workspaces: list[str] | None = None) -> list[dict]
             breakdown = None
             if candidate["harness"] == "qoder-cn":
                 breakdown = _qoder_breakdown(unit_root, root, roots)
+            if candidate["harness"] == "zcode":
+                breakdown = _zcode_breakdown(unit_root, root, roots)
             if breakdown is None:
                 breakdown = _file_breakdown(unit_root, base, roots)
             entry.update(breakdown)

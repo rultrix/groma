@@ -3739,7 +3739,10 @@ class RelayCardTests(unittest.TestCase):
             encoding="utf-8", newline="\n")
 
     def _entry(self, harness: str, ts: str) -> dict:
-        return {"source": harness, "path": "sessions/%s-%s.jsonl" % (harness, ts),
+        """一行 digest 夹具：`source`（采集根账面名）与 `harness`（canonical 工具名）
+        同值。身份消费点（chips/角色表/棒位/换棒）只认 `harness`；本文件各 `_seed_digest`
+        同此形状，两名字分离的情形由 test_naming_canonical.py 钉。"""
+        return {"source": harness, "harness": harness, "path": "sessions/%s-%s.jsonl" % (harness, ts),
                 "events": 3, "created_at": ts, "last_ts": ts}
 
     def _client(self):
@@ -3876,7 +3879,7 @@ class CopyTests(unittest.TestCase):
     def _write_digest(self) -> None:
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": "codex", "path": "sessions/a.jsonl", "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/a.jsonl", "events": 3,
                     "created_at": "2026-11-22T01:00:00Z", "last_ts": "2026-11-22T01:00:00Z"}]
         (folder / "digest-20261122T000000Z.json").write_text(
             json.dumps({"schema": 1, "files": entries, "file_count": 1,
@@ -3954,7 +3957,7 @@ class SessionScopeTests(unittest.TestCase):
         folder = self.ws_b / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
         key = "codex:sessions/b.jsonl"
-        entries = [{"source": "codex", "path": "sessions/b.jsonl", "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/b.jsonl", "events": 3,
                     "session_key": key,
                     "cwd": str(self.ws_b), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
@@ -4042,7 +4045,7 @@ class InjectionSourceTests(unittest.TestCase):
     def _seed_digest(self) -> None:
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": "codex", "path": "sessions/a.jsonl", "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/a.jsonl", "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": "2026-11-22T00:59:00Z",
@@ -4214,7 +4217,7 @@ class RelayBriefTests(unittest.TestCase):
         """pending 换棒（codex→qoder）+ 服役资产带材料活引用 claim。"""
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": s, "path": "sessions/%s.jsonl" % s, "events": 3,
+        entries = [{"source": s, "harness": s, "path": "sessions/%s.jsonl" % s, "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": ts, "created_at": ts, "last_ts": ts}
@@ -4308,7 +4311,7 @@ class PipelineStationTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         stamps = {"zed": "2026-11-23T00:00:00Z", "claude-code": "2026-11-23T00:30:00Z",
                   "codex": "2026-11-23T01:00:00Z", "qoder": "2026-11-23T02:00:00Z"}
-        entries = [{"source": s, "path": "sessions/%s.jsonl" % s, "events": 3,
+        entries = [{"source": s, "harness": s, "path": "sessions/%s.jsonl" % s, "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": stamps[s], "created_at": stamps[s], "last_ts": stamps[s]}
@@ -4472,7 +4475,7 @@ class PayloadPreviewTests(unittest.TestCase):
         paths = [("codex", "sessions/a.jsonl"), ("codex", "sessions/b.jsonl"),
                  ("codex", "sessions/c.jsonl"), ("codex", "sessions/d.jsonl"),
                  ("qoder", "sessions/e.jsonl")]
-        entries = [{"source": s, "path": p, "events": 3, "cwd": str(self.ws),
+        entries = [{"source": s, "harness": s, "path": p, "events": 3, "cwd": str(self.ws),
                     "keys": ["source", "path", "events"], "transcript": True,
                     "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": "2026-11-23T01:00:00Z", "created_at": "2026-11-23T01:00:00Z",
@@ -4564,7 +4567,7 @@ class WorkspaceBoardTests(unittest.TestCase):
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
         paths = [("codex", "sessions/%s.jsonl" % ch) for ch in "abcde"]
-        entries = [{"source": s, "path": p, "events": 3, "cwd": str(self.ws),
+        entries = [{"source": s, "harness": s, "path": p, "events": 3, "cwd": str(self.ws),
                     "keys": ["source", "path", "events"], "transcript": True,
                     "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": "2026-11-23T01:00:00Z", "created_at": "2026-11-23T01:00:00Z",
@@ -4662,7 +4665,7 @@ class ResidualFixTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         stamps = {"codex": "2026-11-23T01:00:00Z", "qoder": "2026-11-23T02:00:00Z",
                   "zed": "2026-11-23T00:00:00Z"}
-        entries = [{"source": s, "path": "sessions/%s.jsonl" % s, "events": 3,
+        entries = [{"source": s, "harness": s, "path": "sessions/%s.jsonl" % s, "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": stamps[s], "created_at": stamps[s], "last_ts": stamps[s]}
@@ -4744,7 +4747,7 @@ class SingleSlotTests(unittest.TestCase):
     def _seed_digest(self, names=("a", "b")) -> None:
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": "codex", "path": "sessions/%s.jsonl" % name, "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/%s.jsonl" % name, "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": "2026-11-23T01:00:00Z", "created_at": "2026-11-23T01:00:00Z",
@@ -4844,7 +4847,7 @@ class ClaimInheritanceTests(unittest.TestCase):
     def _seed_digest(self) -> None:
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": "codex", "path": "sessions/%s.jsonl" % name, "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/%s.jsonl" % name, "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": "2026-11-23T01:00:00Z", "created_at": "2026-11-23T01:00:00Z",
@@ -4962,7 +4965,7 @@ class AssetLedgerTests(unittest.TestCase):
     def _seed_digest(self) -> None:
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": "codex", "path": "sessions/%s.jsonl" % name, "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/%s.jsonl" % name, "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": "2026-11-23T01:00:00Z", "created_at": "2026-11-23T01:00:00Z",
@@ -5070,7 +5073,7 @@ class AssetCliMigrationTests(unittest.TestCase):
         topics_mod.create_topic("K4主题")
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": "codex", "path": "sessions/a.jsonl", "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/a.jsonl", "events": 3,
                     "cwd": str(self.ws), "keys": ["source", "path", "events"],
                     "transcript": True, "transcript_lines": 12, "parse_errors": 0,
                     "first_ts": "2026-11-23T01:00:00Z", "created_at": "2026-11-23T01:00:00Z",

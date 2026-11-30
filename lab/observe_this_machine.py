@@ -18,6 +18,7 @@ from lab.agents import agent_for_session
 from lab.qoder_db import subagent_types
 from lab.state import load_agents
 from lab.timeformat import local_text, local_tz, parse_utc
+from lab.zcode_db import subagent_types as zcode_subagent_types
 
 
 BLUE, AMBER, RED, GREEN, GREY, FAINT, INK, PANEL = (
@@ -502,10 +503,17 @@ def digest_rows_from_index(sessions, cwd="", ws_ref="ws-local",
     R19 裁定（2026-11-17，项目所有者 选 B）：子 Agent 算独立会话，观测页不得再把
     每一行烤成 `agt-<harness>-default`。身份解析与 digest 共用 `agent_for_session`；
     没有名字的会话才落到该 harness 的 primary。registry / sub_types 可注入，测试
-    不必读本机注册表与 Qoder 库。
+    不必读本机注册表与各家 harness 库。ZCode 子会话身份同样来自它自己的数据库
+    （task_type/parent_id/model_usage.agent 都是结构化列）。
     """
     agents = load_agents() if registry is None else registry
-    subs = subagent_types() if sub_types is None else sub_types
+    if sub_types is None:
+        subs_by_harness = {
+            "qoder-cn": subagent_types(),
+            "zcode": zcode_subagent_types(),
+        }
+    else:
+        subs_by_harness = {"qoder-cn": sub_types}
     rows = []
     for session in sessions:
         session_key = session.get("session_key", "")
@@ -514,7 +522,8 @@ def digest_rows_from_index(sessions, cwd="", ws_ref="ws-local",
             session_uuid = session_key.split(":", 1)[1]
         else:
             session_uuid = session_key
-        sub_type = subs.get(session_uuid) if harness == "qoder-cn" else None
+        subs = subs_by_harness.get(harness)
+        sub_type = subs.get(session_uuid) if subs else None
         agent = agent_for_session(agents, harness, sub_type)
         rows.append({
             "session_key": session_key,

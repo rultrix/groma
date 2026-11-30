@@ -1052,6 +1052,134 @@ def extract_db_session(root: str | Path, session_key: str, rows: list[dict], har
     return result
 
 
+# --- zcode: mapping the local database onto §4 records -------------------------------
+
+ZCODE_SOURCE_TABLE = "message"
+ZCODE_STREAM = "db.sqlite#%s" % ZCODE_SOURCE_TABLE
+
+
+def _zcode_row_bytes(row: dict) -> bytes:
+    """The row's own bytes as stored: message columns plus its part children.
+
+    Parts are included because ZCode updates them in place -- a tool call's
+    output arrives after the message row exists -- so a fingerprint over the
+    message columns alone would miss the very drift an anchor looks for.
+    """
+    body = {key: value for key, value in row.items() if key != "parts"}
+    return json.dumps(
+        {"message": body, "parts": row.get("parts", [])},
+        ensure_ascii=False, sort_keys=True, default=str,
+    ).encode("utf-8")
+
+
+def zcode_records(rows: list[dict], session_key: str, mode: str = "normalized",
+                  agent_id: str | None = None, first_seq: int = 1) -> tuple[list[dict], dict]:
+    """Map ZCode `message` rows (with their `part` children) onto §4 records.
+
+    One row is one record: the cursor advances per source line, so splitting a
+    row across records would make the second one look like a replay duplicate
+    and vanish. Parts fold into the record the way a transcript line's blocks
+    do -- texts join, reasoning joins, tool calls list. Blocks the harness
+    injects at runtime (`synthetic` / `metadata.runtimeMessage`) and UI marks
+    (`step-start` / `step-finish` / `timeline`) are counted, never stored.
+    """
+    if mode not in EXTRACT_MODES:
+        raise LabError("抽取模式 %r 还没实现（现有 %s）" % (mode, " / ".join(EXTRACT_MODES)))
+    records: list[dict] = []
+    stats = {"rows": 0, "records": 0, "empty": 0, "skipped_runtime": 0, "skipped_part": {}}
+    for position, row in enumerate(rows, first_seq):
+        stats["rows"] += 1
+        try:
+            header = json.loads(row.get("data") or "{}")
+        except ValueError:
+            header = {}
+        if not isinstance(header, dict):
+            header = {}
+        role = str(header.get("role") or "unknown")
+        stripped: list[str] = []
+        texts: list[str] = []
+        reasoning: list[str] = []
+        tools: list[dict] = []
+        for part in row.get("parts", []):
+            try:
+                block = json.loads(part.get("data") or "{}")
+            except ValueError:
+                block = {}
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "text":
+                metadata = block.get("metadata")
+                if block.get("synthetic") or (isinstance(metadata, dict) and metadata.get("runtimeMessage")):
+                    stats["skipped_runtime"] += 1
+                    continue
+                body = _clean(str(block.get("text") or ""), mode, stripped)
+                if body:
+                    texts.append(body)
+            elif kind == "reasoning":
+                body = _clean(str(block.get("text") or ""), mode, stripped)
+                if body:
+                    reasoning.append(body)
+            elif kind == "tool":
+                state = block.get("state") if isinstance(block.get("state"), dict) else {}
+                tools.append({
+                    "call_id": block.get("callID"),
+                    "name": block.get("tool"),
+                    "input": _payload_value(state.get("input"), mode, stripped),
+                    "result": _payload_value(state.get("output"), mode, stripped),
+                })
+            elif kind is not None:
+                label = str(kind)
+                stats["skipped_part"][label] = stats["skipped_part"].get(label, 0) + 1
+        if not (texts or reasoning or tools):
+            stats["empty"] += 1
+            continue
+        row_bytes = _zcode_row_bytes(row)
+        records.append({
+            "ts_utc": _iso_utc(row.get("time_created")),
+            "granularity": "event",
+            "session_key": session_key,
+            "agent_id": agent_id,
+            "role": role,
+            "type": "tool" if tools and not texts else "message",
+            "harness_type": ZCODE_SOURCE_TABLE,
+            "text": "\n".join(texts),
+            "reasoning": "\n".join(reasoning) or None,
+            "reasoning_encrypted": False,
+            "tool": tools or None,
+            "strip": sorted(set(stripped)),
+            "profile": mode,
+            "source": {
+                "path": ZCODE_STREAM,
+                "row_id": str(row.get("id") or "row-%d" % position),
+                "line_no": position,
+                "bytes": len(row_bytes),
+                "source_sha256": hashlib.sha256(row_bytes).hexdigest(),
+            },
+        })
+        stats["records"] += 1
+    return records, stats
+
+
+def extract_zcode_session(root: str | Path, session_key: str, rows: list[dict],
+                          harness: str = "zcode", mode: str = "normalized",
+                          agent_id: str | None = None) -> dict:
+    """Append one ZCode DB session's messages, continuing from the stored cursor."""
+    where = session_dir(root, harness, session_key)
+    segment = _load_segment(where / SEGMENT_FILE)
+    stored_key = segment.get("session_key")
+    if stored_key and stored_key != session_key:
+        raise LabError("%s 已归给 %s，不能改写进 %s" % (where, stored_key, session_key))
+    # Positions come from the row list itself, never from the stored cursor: that is
+    # what makes a replay of the same rows land on line numbers the cursor already
+    # covers, and get counted as duplicates instead of written twice.
+    records, stats = zcode_records(rows, session_key, mode=mode, agent_id=agent_id)
+    result = append_records(root, harness, session_key, records)
+    result["rows_read"] = stats["rows"]
+    result["skipped"] = {key: value for key, value in stats.items() if key != "rows"}
+    return result
+
+
 # --- move & purge: implemented by the vault session (2026-11-09), not the peer ------
 
 def move_vault(to_path: str | Path) -> dict:

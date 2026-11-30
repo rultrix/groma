@@ -44,6 +44,7 @@ from .workspace import (
 # Vault CLI: implemented by the vault session (2026-11-09), not the peer.
 from . import vault as vault_mod
 from . import qoder_db
+from . import zcode_db
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -609,6 +610,18 @@ def _vault(args: argparse.Namespace) -> dict:
         else:
             harness, sid = args.harness, session_key
             session_key = "%s:%s" % (harness, sid)
+        if harness == "zcode":
+            db_path = Path(args.db) if args.db else zcode_db.locate_db()
+            if not db_path:
+                raise LabError("找不到 ZCode 的 db.sqlite，请用 --db 指定路径")
+            # 会话键里是 uuid 尾段，库里存的是带前缀的完整 id。
+            full_id = zcode_db.resolve_session_id(db_path, sid)
+            if not full_id:
+                return {"session_key": session_key, "rows_read": 0, "written": 0, "message": "无此会话"}
+            rows = zcode_db.message_rows(db_path, full_id)
+            if not rows:
+                return {"session_key": session_key, "rows_read": 0, "written": 0, "message": "无数据"}
+            return vault_mod.extract_zcode_session(root, session_key, rows, harness=harness)
         db_path = Path(args.db) if args.db else qoder_db.locate_db(root)
         if not db_path:
             raise LabError("找不到 local.db，请用 --db 指定路径")

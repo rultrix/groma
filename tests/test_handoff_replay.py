@@ -19,7 +19,9 @@ from lab.workspace import init_workspace
 
 
 def _entry(harness: str, ts: str) -> dict:
-    return {"source": harness, "path": "sessions/%s-%s.jsonl" % (harness, ts),
+    """一行 digest 夹具：`source`（采集根账面名）与 `harness`（canonical 工具名）
+    在这里同值——回放只认后者，见 test_naming_canonical.py。"""
+    return {"source": harness, "harness": harness, "path": "sessions/%s-%s.jsonl" % (harness, ts),
             "events": 3, "created_at": ts, "last_ts": ts}
 
 

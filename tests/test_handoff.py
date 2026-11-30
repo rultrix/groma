@@ -16,7 +16,10 @@ from lab.workspace import init_workspace
 
 
 def _digest_entry(harness: str, ts: str) -> dict:
-    return {"source": harness, "path": "sessions/%s.jsonl" % harness,
+    """一行 digest 夹具。真实数据层每行带两个名字：`source`=采集根的账面名、
+    `harness`=工具的 canonical 名；换棒只看后者。这里两者同值，双根不同名的情形
+    由 test_naming_canonical.py 钉。"""
+    return {"source": harness, "harness": harness, "path": "sessions/%s.jsonl" % harness,
             "events": 3, "created_at": ts, "last_ts": ts}
 
 
@@ -127,9 +130,9 @@ class HandoffWebTests(unittest.TestCase):
         topics_mod.create_topic("接力主题")
         folder = self.ws / ".groma" / "digests"
         folder.mkdir(parents=True, exist_ok=True)
-        entries = [{"source": "codex", "path": "sessions/a.jsonl", "events": 3,
+        entries = [{"source": "codex", "harness": "codex", "path": "sessions/a.jsonl", "events": 3,
                     "created_at": "2026-11-22T01:00:00Z", "last_ts": "2026-11-22T01:00:00Z"},
-                   {"source": "qoder", "path": "sessions/b.jsonl", "events": 3,
+                   {"source": "qoder", "harness": "qoder", "path": "sessions/b.jsonl", "events": 3,
                     "created_at": "2026-11-22T02:00:00Z", "last_ts": "2026-11-22T02:00:00Z"}]
         (folder / "digest-20261122T000000Z.json").write_text(
             json.dumps({"schema": 1, "files": entries, "file_count": 2,

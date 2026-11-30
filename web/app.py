@@ -31,6 +31,7 @@ from lab.asset import attach_claims, find_asset, list_assets, verify_claims
 from lab.inject import harnesses_here
 from lab.collect import catchup, catchup_all, last_run
 from lab.control import is_paused, machine_state, pause_machine, resume_machine
+from lab.digest import row_harness
 from lab.discovery import discover
 from lab.inject import (drop_unit, export_context, forget_workspace, injection_summary, inject_theme,
                         inject_unit, refresh as refresh_payload, theme_injection_ratio, uninject)
@@ -1001,24 +1002,26 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             # 流水线角色表：本主题见过的 harness（digest 硬事实，不猜）+ 现表 + 棒位。
             pipeline_files = unitmatch.unit_digest_union(Path(home))["files"] if home else []
             # 空态第三态提示：最近一场会话的 harness + 尾部同 harness 连续场数。
+            # harness 一律取 digest 行的 `harness`（canonical 工具名）：`source` 是采集根的账面名，
+            # 同一工具的两个根会各占一个名，拿它比会把"同一 harness 连续 N 场"数断。
             latest_member = None
             if pipeline_files:
                 by_ts = sorted(pipeline_files, key=lambda x: str(x.get("last_ts") or ""))
                 last = by_ts[-1]
                 streak = 0
                 for item in reversed(by_ts):
-                    if str(item.get("source") or "") == str(last.get("source") or ""):
+                    if row_harness(item) == row_harness(last):
                         streak += 1
                     else:
                         break
-                latest_member = {"source": last.get("source"), "streak": streak,
+                latest_member = {"harness": row_harness(last), "streak": streak,
                                  "last_ts": last.get("last_ts")}
-            harness_seen = sorted({str(item.get("source") or "") for item in pipeline_files} - {""})
+            harness_seen = sorted({row_harness(item) for item in pipeline_files} - {""})
             latest = max(pipeline_files, key=lambda item: item.get("last_ts") or "",
                          default=None)
             baton = pipeline_mod.derive_baton(
                 (topics.pipeline_roles(unit["unit_id"]) or {}).get("roles"),
-                (latest or {}).get("source"))
+                row_harness(latest))
             # 三站条 / health 行 / 推导现读行数据（只从 derive_baton+角色表来，不造文件/时刻）。
             roles_map = (topics.pipeline_roles(unit["unit_id"]) or {}).get("roles") or {}
             holder_by_station: dict[str, str] = {}
@@ -1901,8 +1904,9 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                         rows_here = info_here["rows"]
                     except LabError:
                         rows_here = []
-                    harness_list = sorted({str(item.get("source") or "")
-                                           for item in block_files} - {""})
+                    # 受众=工具（digest 行的 harness 字段），不是采集根账面名：同一工具
+                    # 两个根只出一只盒，按角色表查得到视角、按 FACE 表查得到装载面。
+                    harness_list = sorted({row_harness(item) for item in block_files} - {""})
                     viewer_ids = {item.get("session_id") for item in serving_asset.get("sessions") or []
                                   if str(item.get("source") or "") in {str(f.get("source") or "")
                                                                        for f in block_files}}

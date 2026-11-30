@@ -1,7 +1,9 @@
 """接力简报 · 同工作流。
 
 触发 = digest 硬事实：同一工作区，上一场会话 harness=A、新一场 harness=B 且 A≠B
-（零推断、零额度）。触发时**只铸简报、不静默投**：界面给「现在投」/「忽略这一次」，
+（零推断、零额度）。harness 取 digest 行的 `harness` 字段（工具的 canonical 名），
+不看 `source`（采集根的账面名）——同一工具的两个采集根相邻，不算换棒。
+触发时**只铸简报、不静默投**：界面给「现在投」/「忽略这一次」，
 简报只投接棒 harness 的装载面；一次性（同一时刻只记一笔），不进 gate 的 stale 判定。
 命名避开 `relay.py`（交棒候选边）与 `trigger.py`（logon 启动项）。
 """
@@ -10,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .digest import row_harness
 from .workspace import LabError
 
 # 接力窗口 N=5：同工作区最近 5 场会话、跨 harness 都算；模块常量可调。
@@ -38,8 +41,8 @@ def detect_handoff(workspace: Path) -> dict | None:
     if len(rows) < 2:
         return None
     prev, newest = rows[-2], rows[-1]
-    from_harness = str(prev.get("source") or "")
-    to_harness = str(newest.get("source") or "")
+    from_harness = row_harness(prev)
+    to_harness = row_harness(newest)
     if not from_harness or not to_harness or from_harness == to_harness:
         return None
     at = str(newest.get("last_ts") or "")
@@ -60,7 +63,7 @@ def build_brief(workspace: Path, topic_id: str | None, baton: dict | None = None
     from . import topics
 
     rows = _session_rows(workspace)[-WINDOW:]
-    progress = [{"harness": str(item.get("source") or ""), "path": str(item.get("path") or ""),
+    progress = [{"harness": row_harness(item), "path": str(item.get("path") or ""),
                  "events": item.get("events"), "last_ts": item.get("last_ts")}
                 for item in rows]
     claims, open_items = [], []
@@ -198,8 +201,8 @@ def replay_handoffs(workspace: Path) -> dict:
                for item in topics.handoff_history(workspace.as_posix(), limit=10 ** 9)}
     created = []
     for prev, newest in zip(rows, rows[1:]):
-        from_harness = str(prev.get("source") or "")
-        to_harness = str(newest.get("source") or "")
+        from_harness = row_harness(prev)
+        to_harness = row_harness(newest)
         if not from_harness or not to_harness or from_harness == to_harness:
             continue
         at = str(newest.get("last_ts") or "")

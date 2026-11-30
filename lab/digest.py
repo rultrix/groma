@@ -25,6 +25,7 @@ from .scan import scan_source
 from .sources import load_sources
 from .state import normalise_path
 from .workspace import LabError, load_unit, meta_dir, utc_stamp, write_json
+from .zcode_db import key_id_for, locate_db as locate_zcode_db, session_inventory as zcode_inventory
 
 DIGESTS_DIR = "digests"
 SESSION_SUFFIXES = {".jsonl", ".ndjson"}
@@ -78,6 +79,23 @@ def normalise_session_id(candidate: str) -> str:
 def session_key_for(harness: str, rel: str, known_id: str | None = None) -> str:
     """Stable identity for a session: harness + normalised id. Never the path."""
     return "%s:%s" % (harness, normalise_session_id(known_id or Path(rel).name))
+
+
+def row_harness(row: dict | None) -> str:
+    """Which harness a digest row belongs to -- the tool, never the root's ledger name.
+
+    A row carries two names and they answer different questions. `source` is the
+    ledger name of the declared collection root the session arrived through
+    (`qoder-projects`, `zcode-rollout`); the storage sub-root is a data shape, so
+    one tool shows up under several of them as soon as it has two roots. `harness`
+    is the tool itself and is the same string that prefixes `session_key`.
+
+    Everything that asks "which harness" -- role table, baton, handoff detection,
+    per-audience projection -- reads this. There is deliberately no fallback to
+    `source`: a row without `harness` has no known tool, and guessing one from a
+    root name is exactly the mix-up this function exists to keep out.
+    """
+    return str((row or {}).get("harness") or "").strip()
 
 
 SUBAGENTS_DIR = "subagents"
@@ -346,6 +364,73 @@ def _qoder_source_files(root: Path, source: dict, workspace: str, wanted: list[s
     return files, outside, no_cwd, skipped, outside_cwds
 
 
+def _zcode_source_files(root: Path, source: dict, workspace: str, agent_list: list[dict]):
+    """DB-only inventory: sessions, workspaces and sub-agents all live in the database.
+
+    The declared include (`rollout`) feeds the discovery preview and the scan;
+    the wire logs themselves are never ingested -- they carry whole system
+    prompts and no cwd, while the database holds the same conversation bodies
+    with structured workspace and sub-agent columns. A soft-deleted session is
+    still listed: once ZCode purges it, the vault is the only copy left.
+    """
+    harness_name = source.get("harness", "zcode")
+    files: list[dict] = []
+    outside_cwds: Counter = Counter()
+    outside = no_cwd = 0
+    db = locate_zcode_db(Path(source["path"]))
+    if db is None:
+        return files, outside, no_cwd, outside_cwds
+    for session in zcode_inventory(db):
+        where = session.get("workspace")
+        if not where:
+            no_cwd += 1
+            continue
+        if not in_workspace(where, workspace):
+            outside += 1
+            outside_cwds[where] += 1
+            continue
+        session_id = session["session_id"]
+        detail = {
+            "events": session.get("messages", 0),
+            "transcript_lines": None,
+            "first_ts": session.get("first_ts"),
+            "last_ts": session.get("last_ts"),
+            "hours": session.get("hours", []),
+            "keys": [],
+            "parse_errors": 0,
+            "cwd": where,
+            "transcript": False,
+        }
+        if session.get("is_subagent"):
+            detail["sub_type"] = session.get("sub_agent_type")
+            detail["is_subagent"] = True
+            parent = session.get("parent_session_id")
+            detail["parent_session_key"] = "zcode:%s" % key_id_for(parent) if parent else None
+        agent = agent_for_session(agent_list, harness_name, detail.get("sub_type"))
+        files.append(
+            {
+                "source": source["name"],
+                # The full session id rides in `path` so vault extraction can query
+                # the database with it; the session key itself uses the uuid tail.
+                "path": "db/" + session_id,
+                "bytes": 0,
+                "agent_id": agent["agent_id"],
+                "agent_name": agent["name"],
+                "agent_kind": agent["kind"],
+                "agent_unregistered": bool(detail.get("sub_type")) and agent.get("kind") != "sub",
+                "parent_agent_id": agent.get("parent_agent_id"),
+                "harness": agent.get("harness"),
+                "session_key": session_key_for(harness_name, session["key_id"]),
+                "fingerprint_kind": "db-rows-only",
+                "source_sha256": None,
+                "is_subagent": False,
+                "parent_session_key": None,
+                **detail,
+            }
+        )
+    return files, outside, no_cwd, outside_cwds
+
+
 def build_digest(root: Path, include: list[str] | None = None) -> dict:
     unit = load_unit(root)
     sources = load_sources(root)
@@ -382,6 +467,15 @@ def build_digest(root: Path, include: list[str] | None = None) -> dict:
             outside_cwds.update(q_outside_cwds)
             undetermined += q_nocwd
             skipped_non_session += q_skipped
+            continue
+        if source.get("harness") == "zcode":
+            z_files, z_outside, z_nocwd, z_outside_cwds = _zcode_source_files(
+                root, source, workspace, agent_list
+            )
+            files.extend(z_files)
+            outside += z_outside
+            outside_cwds.update(z_outside_cwds)
+            undetermined += z_nocwd
             continue
         entries, _skipped = scan_source(source)
         for entry in entries:
