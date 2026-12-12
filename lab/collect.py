@@ -145,14 +145,6 @@ def catchup(root: Path, min_interval_minutes: int = 30, force: bool = False,
     }
     if digest_result.get("digest"):
         result.update(digest_result)
-        # 证据变了就顺手刷新注入载荷（或按闸门停发）。它绝不换源、绝不注册 hook，
-        # 也不能因为注入出问题而让采集失败。
-        try:
-            injection = refresh_injection(root)
-        except (LabError, OSError, ValueError):
-            injection = None
-        if injection:
-            result["injection"] = injection
     # Vault collection: write digest files to immutable shards.
     # Implemented by the vault session (2026-11-09), not the peer.
     if digest_result.get("digest") and digest.get("files"):
@@ -161,6 +153,24 @@ def catchup(root: Path, min_interval_minutes: int = 30, force: bool = False,
             result["vault"] = vault_result
         except (LabError, OSError, ValueError) as exc:
             result["vault"] = {"error": str(exc)}
+    vault_written = (result.get("vault") or {}).get("sessions_written") or 0
+    if vault_written and not (result.get("vault") or {}).get("error"):
+        # 接续段读原文只走索引：新分片落盘后不重建，原文就永远停在上一轮采集。
+        try:
+            vault_mod.reindex(vault_mod.vault_root())
+        except (LabError, OSError, ValueError) as exc:
+            result["reindex"] = {"error": str(exc)}
+        else:
+            result["reindex"] = {"sessions_written": vault_written}
+    if digest_result.get("digest"):
+        # 证据变了就顺手刷新注入载荷（或按闸门停发）。它绝不换源、绝不注册 hook，
+        # 也不能因为注入出问题而让采集失败。刷新放在采集与索引之后，接续段才看得到本轮内容。
+        try:
+            injection = refresh_injection(root)
+        except (LabError, OSError, ValueError):
+            injection = None
+        if injection:
+            result["injection"] = injection
     write_json(_state_path(root), result)
     return result
 

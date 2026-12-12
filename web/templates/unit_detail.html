@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "_ui.html" import flash %}
+{% from "_theme.html" import theme_block with context %}
+{% block body %}
+<h1>{{ block.display_name }}</h1>
+{{ flash(error, notice) }}
+<div class="muted" style="margin-bottom:var(--sp-3)"><a href="{{ url_for('units_page') }}">← 返回协作主题</a></div>
+{{ theme_block(block, settings) }}
+{% endblock %}

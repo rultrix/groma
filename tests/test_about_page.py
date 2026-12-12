@@ -65,7 +65,8 @@ class AboutPageTests(unittest.TestCase):
         first_nav = re.search(r"<nav\b[^>]*>([\s\S]*?)</nav>", body).group(1)
         self.assertEqual(first_nav.count("<a "), 7, "主导航计数不对（应为七项）")
         self.assertNotIn("关于</a>", first_nav, "关于不许挤进主导航")
-        self.assertIn('<span class="brand"><a href="/about">', body, "页头品牌没链到关于页")
+        self.assertRegex(body, r'class="brand-word"[^>]*href="/about">Groma</a>',
+                         "品牌字标没链到关于页")
         self.assertIn('<footer>本地运行 · 不上传 · 不写回 Harness ｜ <a href="/about">关于</a>', body)
 
     def test_update_status_empty_state_is_not_up_to_date(self) -> None:  # A3
@@ -82,8 +83,10 @@ class AboutPageTests(unittest.TestCase):
         self.assertNotIn("已是最新", body)
 
     def test_about_page_is_zero_javascript(self) -> None:  # A5
+        """零内联 JS：关于页只准挂唯一的外链壳脚本，内联代码/事件/伪协议不许。"""
         body = self.client.get("/about").get_data(as_text=True)
-        self.assertNotIn("<script", body)
+        self.assertEqual(body.count("<script"), 1)
+        self.assertIn('<script src="/shell.js" defer></script>', body)
         self.assertNotIn("javascript:", body)
         for event in re.finditer(r"\son[a-z]+\s*=", body):
             self.fail("关于页出现内联事件：%s" % event.group(0))

@@ -1,17 +1,19 @@
 {% extends "base.html" %}
-{% from "_ui.html" import tip %}
+{% from "_ui.html" import tip, card_head, flash %}
 {% block body %}
-<h1>活动（最近 30 天）</h1>
-<div class="muted" style="margin:-8px 0 14px">整机口径：每个协作主题一段。{{ tip("每个协作主题各按自己的家统计，不受发现页当前所选的工作区影响") }}</div>
+<h1>活动</h1>
+{{ flash(error, notice) }}
+<div class="muted" style="margin:calc(-1 * var(--sp-1)) 0 var(--sp-3)">最近 30 天</div>
+<div class="muted" style="margin:calc(-1 * var(--sp-2)) 0 var(--sp-3)">{{ tip("整台机器：每个协作主题一段。每个协作主题各按自己的家统计，不受发现页当前所选的工作区影响") }}</div>
 
 {% for section in sections %}
 <div class="card">
-  <div style="font-weight:700">{{ section.unit.name or section.unit.unit_id }}</div>
+  {{ card_head(section.unit.name or section.unit.unit_id) }}
   {% if section.summary %}
-  <div class="muted" style="margin-top:4px">
+  <div class="muted" style="margin-top:var(--sp-1)">
     合并 {{ section.summary.workspaces|length }} 个工作区 · {{ section.home }}
   </div>
-  <div class="row" style="margin:12px 0">
+  <div class="row" style="margin:var(--sp-3) 0">
     <div class="stat"><div class="k">会话</div><div class="v">{{ section.summary.session_count }}</div></div>
     <div class="stat"><div class="k">事件</div><div class="v">{{ section.summary.event_count }}</div></div>
     <div class="stat"><div class="k">活跃天数</div><div class="v">{{ section.summary.active_days }}</div></div>
@@ -28,7 +30,7 @@
      这条边界现在住在 docs/ARCHITECTURE-AND-OBSERVATION.md §4.2.2「两条不许越的边界」第 2 条，
      口径本身在缺口页仍是契约（那句「这是对账，不是覆盖率」由 test_gap_page_rows_equal_the_overview_number 钉）。 #}
   {% else %}
-  <div class="muted" style="margin-top:6px">还没有摘要。先去发现声明采集根，再回概览点「立即刷新全部」。</div>
+  <div class="muted" style="margin-top:var(--sp-1)">还没有摘要。先去发现纳入采集，再回概览点「立即刷新全部」。</div>
   {% endif %}
 </div>
 {% endfor %}

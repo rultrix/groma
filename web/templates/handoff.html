@@ -1,10 +1,11 @@
 {% extends "base.html" %}
-{% from "_ui.html" import tip, relay_brief_card %}
+{% from "_ui.html" import tip, relay_brief_card, flash %}
 {% block body %}
 <h1>接力简报 · {{ record.to_harness }} 接棒</h1>
+{{ flash(error, notice) }}
 <div class="muted" style="margin:-8px 0 14px">
   触发是 digest 硬事实：上一会话 <code>{{ record.from_harness }}</code> → 新会话 <code>{{ record.to_harness }}</code>。
-  简报只投给接棒方的装载面；{{ tip("「忽略这一次」后这笔不再被检出——一次性") }}
+  简报只投给接棒方的注入位置；{{ tip("「忽略这一次」后这笔不再被检出——一次性") }}
 </div>
 
 <div class="card">
@@ -13,7 +14,7 @@
   {% if brief_card %}{{ relay_brief_card(brief_card) }}{% endif %}
   <details style="margin-top:8px">
     <summary class="muted" style="cursor:pointer">纯文本版（投递即此形状）</summary>
-    <pre style="white-space:pre-wrap;font-size:13px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px">{{ brief_text }}</pre>
+    <pre style="white-space:pre-wrap;font-size:13px;background:var(--subtle);border:1px solid var(--line-strong);border-radius:8px;padding:12px">{{ brief_text }}</pre>
   </details>
   <div style="display:flex;gap:10px;align-items:center;margin-top:12px">
     <form method="post" action="{{ url_for('units_handoff_deliver') }}">

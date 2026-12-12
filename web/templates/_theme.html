@@ -1,0 +1,429 @@
+{% from "_ui.html" import tip, handoff_moment, relay_brief_card, card_head %}
+{% macro theme_block(block, settings) -%}
+{% set unit = block.unit %}
+{# 每个 block = 可见摘要行 + 一个默认收起的 `<details>`。
+   摘要行只留：主题名 · org_path、工作区数/资产数、链路状态句、两句警告。
+   管理动作（改名/组织路径/说明/工作区表/others/注入/删除）全部折进详情。
+   判据用 outside_details_blocks：折叠后 assertIn 照样绿，测不出"用户看不见了"。 #}
+<div class="card">
+  {# 卡头走 card_head 宏：标题 + 右侧计数槽。显示名唯一来源 = topics 标签
+     （unit_names 由服务端算好），工程键收进 ⓘ；登记名不再上抬头。#}
+  {% call card_head(block.display_name ~ tip("工程键 " ~ block.unit_id ~ "；改名去下面的管理区")) %}
+    <span class="muted">{{ block.rows|length }} 个工作区 · {{ block.assets|length }} 份资产</span>
+  {% endcall %}
+  {% if unit.org_path %}<div class="muted" style="margin-top:calc(-1 * var(--sp-1))">{{ unit.org_path }}</div>{% endif %}
+  {# M3 hero 条：当前生效资产一行说清——是什么/注入比/送达对账/深链。
+     /3：注入源 ≡ 服役资产，注入源卡整体退役、状态由 hero 承载；
+     hero 行末追加次级链接「重新投放」（唯一保留的手工动作，确认页固定服役资产）；
+     无服役资产时空态句（重铸产出后自动投放），不渲染重新投放。#}
+  <div class="scope-bar">
+    {% if block.serving_asset_id %}
+    {% set serving_asset = (block.assets|selectattr("asset_id","equalto",block.serving_asset_id)|list|first) %}
+    <b>当前生效：</b>{{ tip(block.serving_asset_id ~ " · " ~ ((serving_asset.totals.sessions ~ " 会话") if serving_asset else "会话数未知") ~ " · " ~ ((serving_asset.generated_at|local_ts ~ " 重建") if serving_asset else "重建时刻未知")) }}
+    ｜ 注入 {{ block.chain.serving|length }}/{{ block.rows|length }} 工作区
+    ｜ 送达对账 {% if block.delivery_ok %}✓{% elif block.delivery_ok == false %}✗（有已过期）{% else %}（还没有送达记录）{% endif %}
+    ｜ <a href="{{ url_for('evidence_page', unit=block.unit_id) }}">查看注入内容原文</a> · <a href="{{ url_for('unit_inject_confirm', unit=block.unit_id) }}">重新投放</a>
+    {% else %}
+    <b>当前生效：</b>未设注入源——重建产出生效资产后自动投放（跟随机器设置·自动投放到工作区）
+    {% endif %}
+  </div>
+  {# 「立即重建」挪 hero 下方（屏 8 hero 左下实心按钮）。
+     这里原有一句「未设注入源时，重建产出生效资产后会自动投放。」——与 hero 空态句逐字相同，
+     版式轮按「一句解释只说一遍」删掉重复那句；空态下那句仍在 hero 里。 #}
+  <div style="margin-top:var(--sp-2)">
+    <form method="post" action="{{ url_for('topic_reforge') }}">
+      <input type="hidden" name="unit" value="{{ block.unit_id }}">
+      <input type="hidden" name="from" value="units">
+      <button type="submit" class="reforge primary-btn" title="按主题说明重建——没变不重建；别人的资产绝不顶掉">立即重建</button>
+    </form>
+  </div>
+  {% if block.chain %}
+  <details style="margin-top:var(--sp-2)">
+    <summary class="muted" style="cursor:pointer">链路：归类 {% if block.chain.last_success %}✓ {{ (block.chain.last_success|local_ts)[5:16] }}{% else %}从未{% endif %} ｜ 重建 {% if block.chain.last_reforge %}✓ {{ (block.chain.last_reforge|local_ts)[5:10] }}{% else %}从未{% endif %} ｜ 投放 {{ block.chain.serving|length }}/{{ block.rows|length }} ｜ {{ block.chain.evidence_count }} 条证据（点开看时刻）</summary>
+    <div class="muted" style="margin-top:var(--sp-1)">
+    上次归类成功 <b>{{ block.chain.last_success|local_ts("从未") }}</b>
+    ｜ 上次尝试 <b>{{ block.chain.last_attempt|local_ts("从未") }}</b>{% if block.chain.last_attempt_state and block.chain.last_attempt_state != "applied" %}<span style="color:var(--amber)">（<b>失败：{{ block.chain.last_attempt_text }}</b>）</span>{% endif %}
+    ｜ 上次重建 {% if block.chain.last_reforge %}<b>{{ block.chain.last_reforge|local_ts }}</b>（<code>{{ block.chain.asset_id }}</code>）{% else %}<b>从未</b>{% endif %}
+    ｜ 本协作主题资产已注入 <b>{{ block.chain.serving|length }}/{{ block.rows|length }}</b> 个工作区{% if block.chain.serving %}（{{ block.chain.serving|join("、") }}）{% endif %}
+    ｜ <a href="{{ url_for('evidence_page', unit=block.unit_id) }}"><b>{{ block.chain.evidence_count }}</b> 条证据</a>
+    {# 状态/警告属于"不做会出事"的那类，必须留在可见面（既有 B 类加强判据钉着）。 #}
+    </div>
+  </details>
+  <div class="muted" style="margin-top:var(--sp-1)">
+    {% if not settings.auto_reforge %}<span style="color:var(--amber)"><b>未传导（自动重建已关）</b>{{ tip("归类结果不会自己变成资产") }}</span>{% endif %}
+    {% if not settings.auto_inject %}<span style="color:var(--amber)"><b>未投放（自动投放已关）</b>{{ tip("重建了也不会自己投放到工作区") }}</span>{% endif %}
+    {% if block.chain.serving|length < block.rows|length %}<span style="color:var(--amber)">还有工作区没在跑本协作主题的资产</span>{% endif %}
+  </div>
+  {% endif %}
+  {# 退化警告原住在说明 form 下面，随 form 折进详情就等于删了，所以搬到摘要面。 #}
+  {% if not block.topic or not block.topic.intent %}<div class="muted" style="margin-top:var(--sp-1)"><b style="color:var(--amber)">没有说明时自动归类会退化。</b></div>{% endif %}
+  {% if block.detect_error %}<div class="err" style="margin-top:var(--sp-3)">{{ block.detect_error }}</div>{% endif %}
+  {% if block.lost %}<div class="muted" style="margin-top:var(--sp-1)"><b style="color:var(--amber)">失联工作区：</b>{% for path in block.lost %}<code>{{ path }}</code>{% if not loop.last %}、{% endif %}{% endfor %}——登记行还在，目录已不存在；下面的「删除这个协作主题」会一并清掉这些行。</div>{% endif %}
+
+  {# 接力卡升一级——棒位状态条 + 角色表卡 + 时刻区 + 预览/历史折面，
+     一张卡落主题卡 hero 下方（屏 5+屏 6 合并形状）；POST /units/pipeline 等路由不动。
+     版式轮 6b：接力卡**不拆**——站盒 / 下一棒 / 角色表 / 时刻区 / 历史折面同住一张卡，
+     拆开就是四张卡头抢视线，而它们讲的是同一件事。 #}
+  <div class="card" style="margin-top:var(--sp-3);border-left:4px solid var(--teal)">
+    {{ card_head("接力", "换棒那一刻的一次性交接") }}
+    {# 棒位状态条 → 三站 .pipe 盒（屏 6）：who=持站 harness（角色表反查，未配=—），
+       what=已完成 ✓ / 棒位 · 下一棒 / 未开始；数据只从 derive_baton+角色表来（不造文件/时刻）。
+       未配表退化=现状引导句（见过的 harness chips 保留）。#}
+    {% if block.stations %}
+    <div class="pipe-row">
+      {% for st in block.stations %}
+      <div class="pipe{% if st.state == "当前站" %} current{% endif %}">
+        {% if st.state == "当前站" %}<span class="pipe-badge">当前站{{ tip("当前站：接力走到三站流水线里的哪一站；这一站的负责人就是显示在站名前面的 harness。") }}</span>{% endif %}
+        <div class="who">{{ st.who }} · {{ st.station }}</div>
+        {# 版式轮刀四：站顶写明是谁（who），尚未轮到的站还要在盒里写明交给谁——
+           站在盒顶、负责人写在盒里，两样不被拆到两处；无人持棒仍是「未开始」（不造假）。 #}
+        <div class="what">{% if st.state == "已完成" %}已完成 ✓
+          {% elif st.state == "当前站" %}当前站 · 下一棒 {{ st.who }}
+          {% else %}{{ "未开始" if st.who == "—" else "待开始 · 交给 " ~ st.who }}{% endif %}</div>
+      </div>
+      {% if not loop.last %}<span class="pipe-arrow">→</span>{% endif %}
+      {% endfor %}
+    </div>
+    {% if block.baton.enabled and not block.baton.mapped %}
+    <div class="scope-bar">当前站推不出：最近会话 harness <code>{{ block.baton.latest_harness or "？" }}</code> 不在表里</div>
+    {% endif %}
+    {% else %}
+    <div class="scope-bar">
+      接力：未启用——三站流水线（任务书→施工→验收），在下面配一张角色表即可
+      {% if block.harnesses %}｜ 见过的 harness：{% for h in block.harnesses %}<span class="badge off">{{ h }}</span> {% endfor %}{% endif %}
+    </div>
+    {% endif %}
+
+    {# 下一棒 health 行：[现在就铸] 仅 pending 时渲染（零伪造），[设置…] 锚到角色表折面。
+       （屏6 门控放宽）：mapped 即渲染；下一站无持棒 → 诚实变体句，不整段消失。#}
+    {% if block.next_info %}
+    {% if block.next_info.harness %}
+    <div class="scope-bar" style="margin-bottom:var(--sp-3)">
+      下一棒：<b>{{ block.next_info.harness }}</b> · 将收到 {{ block.next_info.role }}简报 · 投给 {{ block.next_info.harness }} 的 {{ block.next_info.faces }}
+      ｜ 触发：digest 检出上一会话 harness → 新会话 harness
+      {% if block.next_info.pending %} ｜ <a href="{{ url_for('units_handoff_preview', path=block.handoff.path) }}">[现在就铸]</a>{% endif %}
+      ｜ <a href="#pipeline-roles">[设置…]</a>
+    </div>
+    {% else %}
+    <div class="scope-bar" style="margin-bottom:var(--sp-3)">
+      下一棒：<b>{{ block.next_info.role }}</b>（站）· 负责人未定——在下面角色表给「{{ block.next_info.role }}」指派 harness，触发时简报才知道投给谁
+      ｜ 触发：digest 检出上一会话 harness → 新会话 harness
+      ｜ <a href="#pipeline-roles">[设置…]</a>
+    </div>
+    {% endif %}
+    {# 投影预告句（muted 一行）——直说行为，删比方（humanizer H3）。#}
+    <div class="muted" style="margin-bottom:var(--sp-3)">验收阶段自动换用验收视角的注入内容：以「施工产出/偏差」开头，任务书只留一行引用。</div>
+    {# 推导现读收进 ⓘ（接力卡减负）：可见面只剩标签，推导链悬停即得；
+       「全程零推断、零额度」是安抚性系统自夸，随之退场（不搬进 ⓘ）。#}
+    {% if block.baton.mapped %}
+    <div class="muted" style="margin-bottom:var(--sp-3)">推导现读{{ tip("推导现读：最近会话 " ~ block.baton.latest_harness ~ "（" ~ block.baton.completed_station ~ " 完成）⇒ 下一站 " ~ block.baton.next_station ~ " ⇒ 负责人 " ~ (block.next_info.harness or "—") ~ (" ⇒ 触发时简报投给 " ~ block.next_info.harness ~ " 的 " ~ block.next_info.faces if block.next_info.harness else "")) }}</div>
+    {% endif %}
+    {% endif %}
+
+    {# 角色表展示态（屏 6）：badges 常驻 + 行尾 [改]/[指派…] 开 details 内嵌原 select 表单
+       （POST 路由/字段原样，零 JS）。「恢复默认」不实现（人工配一次、无默认表）。#}
+    <details style="margin-top:var(--sp-3)" id="pipeline-roles">
+      <summary class="muted" style="cursor:pointer">流水线角色表{% if block.pipeline %}（已配 {{ block.pipeline.roles|length }} 张映射）{% else %}（未配：角色接力不启用）{% endif %}</summary>
+      <div class="muted" style="margin:var(--sp-1) 0 var(--sp-3)">
+        角色是<b>工作流</b>的属性，不是 harness 的属性——codex 也能施工、qoder 也能出任务书，所以映射由人配。
+        顺序即流水线：任务书 → 施工 → 验收（第一期固定这三站；要加站另立）。
+      </div>
+      <table>
+        <tr><th>harness</th><th>在本流水线里的角色</th><th style="width:70px"></th></tr>
+        {% for h in block.harnesses %}
+        {% set current = (block.pipeline.roles.get(h) if block.pipeline else none) or "" %}
+        <tr>
+          <td><strong>{{ h }}</strong></td>
+          <td>{% if current %}<span class="badge violet">{{ current }}</span>{% else %}<span class="muted">未参与本流水线</span>{% endif %}</td>
+          <td>
+            <details>
+              <summary class="muted" style="cursor:pointer;display:inline">{% if current %}[改]{% else %}[指派…]{% endif %}</summary>
+              <form method="post" action="{{ url_for('units_pipeline') }}" style="margin-top:var(--sp-1)">
+                <input type="hidden" name="unit" value="{{ block.unit_id }}">
+                <select name="role_{{ h }}" style="padding:var(--sp-1);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-2)">
+                  <option value="">未参与本流水线</option>
+                  {% for station in ("任务书", "施工", "验收") %}
+                  <option value="{{ station }}"{% if current == station %} selected{% endif %}>{{ station }}</option>
+                  {% endfor %}
+                </select>
+                <button type="submit" class="ghost">保存</button>
+              </form>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+        {% if not block.harnesses %}<tr><td colspan="3" class="muted">本协作主题还没有采到任何会话——先采集，再来配表。</td></tr>{% endif %}
+      </table>
+    </details>
+
+    {# 主张（claims）卡已迁到资产页本主题的生效资产块下——接力卡只讲接力，不再兼管引文核对。 #}
+
+    {# 时刻区三态：pending → 时刻卡（检测到换 harness 句式
+       + 触发判据行 + 主按钮「按最近 5 会话铸简报」；直投「现在投」从时刻卡退场，投递只留在预览页；
+       「忽略这一次」ghost 保留）；observed → 最近一条历史棒；全无 → 空态卡。#}
+    {% if block.handoff %}
+    <div style="margin-top:var(--sp-3)">{{ handoff_moment(block.handoff, url_for('units_handoff_ignore')) }}</div>
+    {% elif block.observed_latest %}
+    <div class="muted" style="margin-top:var(--sp-3)">
+      最近一条历史交接：<code>{{ block.observed_latest.from_harness or "？" }} → {{ block.observed_latest.to_harness or "？" }}</code>
+      · {{ block.observed_latest.at|local_ts }} · <b>历史交接</b>
+      {{ tip("回放只入账不投递：「现在投 / 忽略这一次」只属于真实检出的接力时刻") }}
+    </div>
+    {% else %}
+    {# 空态句（屏 5 形状）：streak/历史棒信息降为 muted 第二行，不删。#}
+    <div class="muted" style="margin-top:var(--sp-3)">
+      本协作主题暂无待处理的接力时机。规则：新 harness 首会话 / 角色切换出现时，铸对应类型的简报并只投给接棒的一侧。
+      {% if block.latest_member %}
+      <div style="margin-top:var(--sp-1)">还没发生过换棒——本工作区最近 {{ block.latest_member.streak }} 场都是同一 harness <code>{{ block.latest_member.harness or "？" }}</code>。</div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {# 简报预览折面：结构化 payload 卡，与 handoff.html 同一宏同一形状；
+       按当前窗口现算，GET 零写入；不重建历史时刻的窗口。#}
+    {% if block.relay_preview %}
+    <details style="margin-top:var(--sp-2)">
+      <summary class="muted" style="cursor:pointer">预览简报</summary>
+      <div class="muted" style="margin-top:var(--sp-1)">按当前窗口现算（历史时刻没存窗口快照，不重建）。预览对象：<code>{{ block.relay_preview.path }}</code></div>
+      {{ relay_brief_card(block.relay_preview) }}
+    </details>
+    {% endif %}
+
+    {# 简报历史折面（屏 5 对齐）：升四列表格「时刻/交接/简报/送达」；
+       简报列=无窗口快照如实显「—」（③，不重建不造数）。#}
+    {% if block.handoff_history %}
+    <details style="margin-top:var(--sp-2)">
+      <summary class="muted" style="cursor:pointer">简报历史（{{ block.handoff_history|length }} 笔）</summary>
+      <table style="margin-top:var(--sp-2)">
+        <tr><th>时刻</th><th>交接</th><th>简报</th><th>送达</th></tr>
+        {% for item in block.handoff_history %}
+        <tr>
+          <td class="muted">{{ item.recorded_at|local_ts }}</td>
+          <td><code>{{ item.from_harness or "？" }} → {{ item.to_harness or "？" }}</code></td>
+          <td class="muted">—</td>
+          <td>{% if item.status == "delivered" %}<span class="badge on">已投 ✓</span>
+              {% elif item.status == "ignored" %}<span class="badge off">已忽略</span>
+              {% elif item.status == "observed" %}<span class="badge off">历史交接</span>
+              {% else %}<span class="badge off">待投</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </details>
+    {% endif %}
+  </div>
+
+  {# 屏 8：工作区表 5→4 列 成员工作区/装载面/投递状态/投放；
+     授权人/信号、会话/事件、来源 chips 全部降为本格 muted 次级行（信息不删）；
+     「注册 Qoder hook」挪到投递状态格（它描述的就是送达通道）；暂停/恢复一级按钮，
+     其余收「更多 ▾」；POST 路由全部原样。#}
+  <table style="margin-top:var(--sp-3)">
+    <tr><th style="width:30%">成员工作区</th><th style="width:16%">注入位置{{ tip("注入位置：注入内容在这个工作区落到哪个文件或通道，例如 AGENTS.md、CLAUDE.md 或 hook。") }}</th><th style="width:34%">投递状态</th><th style="width:20%">投放</th></tr>
+    {% for r in block.rows %}
+    {% set inj = block.injection.get(r.path) or {} %}
+    <tr>
+      <td>
+        <strong>{{ r.name }}</strong>
+        {# 版式轮刀四：身份态（家 / 并入角色 / 未并入）由徽标降为行首次级字——
+           每行徽标只留 ≤3 枚（采集目录、投递状态、送达对账才是要扫的），身份靠位置与词认。 #}
+        {% if r.is_home %}<span class="muted">家</span>
+        {% elif r.membership %}<span class="muted">{{ r.membership.role }}</span>
+        {% else %}<span class="muted">未并入</span>{% endif %}
+        <br><code>{{ r.path }}</code>
+        <div class="muted" style="margin-top:var(--sp-1)">
+          {% if r.membership and r.membership.authorized_by %}{{ r.membership.authorized_by }} · {{ r.membership.created_at|local_date }} · {% if r.membership.signal == "manual" %}手工{% else %}{{ r.membership.signal }}{% endif %}<br>{% endif %}
+          {% if r.sessions is none %}未采集{% else %}{{ r.sessions }} 会话{% if r.events is not none %} · {{ r.events }} 事件{% endif %}{% endif %}
+          {% if r.sources %} · 采集目录：{% for s in r.sources %}<span class="badge off">{{ s }}</span> {% endfor %}
+          {% elif not r.initialised %} · 还没初始化
+          {% else %} · <span class="badge off">未纳入采集</span>{% endif %}
+          {% if r.sessions == 0 and r.outside_cwds %}
+          <div style="margin-top:var(--sp-1)">不是坏了：这些会话的 cwd 记在别处——
+            {% for c in r.outside_cwds[:3] %}<code>{{ c.name }}</code> {{ c.sessions }} 条{{ "、" if not loop.last }}{% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </td>
+      <td>
+        {% if not inj.state or inj.state == 'off' %}<span class="muted">未注入</span>
+        {# faces_display 现含 hook 通道——faces 空但有已注册 hook 也要显串，不是「—」。#}
+        {% elif block.faces_display.get(r.path) %}<span class="muted">{{ block.faces_display.get(r.path) }}</span>
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
+      <td style="word-break:break-all">
+        {% if not inj.state or inj.state == 'off' %}<span class="muted">未注入</span>
+        {% elif inj.state == 'paused' %}<span class="badge off">已停发</span>
+        {% elif not inj.serving %}<span class="badge off">注入内容就绪 · 没有可用注入位置</span>
+        {% elif inj.state == 'stale' %}<span class="badge off">投放中 · 偏旧</span>
+        {% else %}<span class="badge on">投放中</span>{% endif %}
+        {# A1 的对账三态上界面（Q4 平铺）：match=送达的就是当前载荷；stale=夜链重写过、收到的已过期。
+           数据来自 injection_summary 的 delivery 字段，模板只挑形状不重算。 #}
+        {% if inj.delivery %}
+        {% if inj.delivery.state == 'match' %}<span class="badge on">送达=当前</span>
+        {% elif inj.delivery.state == 'stale' %}<span class="badge off">送达已过期</span>
+        {% elif inj.delivery.state == 'none' %}<span class="badge off">从未送达</span>
+        {% endif %}
+        {% endif %}
+        {% if inj.asset_id %}
+        <div class="muted" style="margin-top:var(--sp-1)">{{ inj.title }}</div>
+        {% endif %}
+        {% if inj.reason %}
+        {% set reason_parts = inj.reason.split("（现况") %}
+        <div class="muted" style="margin-top:var(--sp-1)">{{ reason_parts[0] }}{% if reason_parts|length > 1 %}{{ tip("（现况" ~ reason_parts[1]) }}{% endif %}</div>
+        {% endif %}
+        {% if inj.asset_id and not inj.hook_registered %}
+        <form method="post" action="{{ url_for('unit_inject_hook') }}" style="margin-top:var(--sp-1)">
+          <input type="hidden" name="path" value="{{ r.path }}">
+          <input type="hidden" name="confirm" value="1">
+          <button type="submit" class="ghost">注册 Qoder hook</button>
+          <span class="muted">写 <code>.qoder/hooks/groma_inject.py</code> ＋ 注册（首次需你确认）</span>
+        </form>
+        {% endif %}
+        {% if inj.last_delivery %}
+        <div class="muted" style="margin-top:var(--sp-1)">
+          {{ inj.last_delivery.at|local_ts }} · {{ inj.last_delivery.event }}
+        </div>
+        {% endif %}
+      </td>
+      <td style="white-space:nowrap">
+        {% if inj.asset_id and inj.state != 'paused' %}
+        <form method="post" action="{{ url_for('unit_inject_stop') }}" style="display:inline">
+          <input type="hidden" name="path" value="{{ r.path }}">
+          <input type="hidden" name="unit" value="{{ block.unit_id }}">
+          <button type="submit" class="ghost">暂停此区</button>
+        </form>
+        {% endif %}
+        {% if inj.state == 'paused' %}
+        <form method="post" action="{{ url_for('unit_inject_resume') }}" style="display:inline">
+          <input type="hidden" name="path" value="{{ r.path }}">
+          <input type="hidden" name="unit" value="{{ block.unit_id }}">
+          <button type="submit" class="ghost">恢复投递</button>
+        </form>
+        {% endif %}
+        {% if inj.asset_id %}
+        <form method="post" action="{{ url_for('unit_inject_refresh') }}" style="display:inline">
+          <input type="hidden" name="path" value="{{ r.path }}">
+          <button type="submit" class="ghost">刷新注入内容</button>
+        </form>
+        {% endif %}
+        {# F12 分级不变：低频/不可逆动作收进「更多 ▾」（设为家也入内）；确认页路由不变。 #}
+        {% if inj.asset_id or inj.hook_registered or r.membership or not r.is_home %}
+        <details style="display:inline-block;margin-left:var(--sp-1)">
+          <summary class="muted" style="cursor:pointer;display:inline">更多 ▾</summary>
+          <div style="display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2);border:1px solid var(--line-strong);border-radius:8px;margin-top:var(--sp-1);min-width:220px;background:var(--card)">
+            {% if inj.hook_registered %}
+            <form method="post" action="{{ url_for('unit_inject_hook') }}">
+              <input type="hidden" name="path" value="{{ r.path }}">
+              <input type="hidden" name="off" value="1">
+              <button type="submit" class="ghost">摘除 hook</button>
+            </form>
+            {% endif %}
+            {% if not r.is_home %}
+            <form method="post" action="{{ url_for('unit_home') }}">
+              <input type="hidden" name="unit" value="{{ block.unit_id }}">
+              <input type="hidden" name="path" value="{{ r.path }}">
+              <button type="submit" class="ghost">设为家</button>
+            </form>
+            {% endif %}
+            {% if r.membership %}
+            <form method="post" action="{{ url_for('units_leave') }}">
+              <input type="hidden" name="unit" value="{{ block.unit_id }}">
+              <input type="hidden" name="path" value="{{ r.path }}">
+              <button type="submit" class="ghost">移出协作主题</button>
+            </form>
+            {% endif %}
+            <a href="{{ url_for('workspace_remove_page', path=r.path) }}" style="color:var(--red);font-size:var(--fs-2)">从本机移除</a>
+          </div>
+        </details>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {% if not block.rows %}<tr><td colspan="4" class="muted">这个协作主题还没有本机工作区。</td></tr>{% endif %}
+    <tfoot><tr><td colspan="4">共 {{ block.rows|length }} 个成员工作区</td></tr></tfoot>
+  </table>
+  {# 表尾 footnote（屏 8 形状）。#}
+  <div class="muted" style="margin-top:var(--sp-2)">{{ tip("重建后自动投全体成员；「重新投放」是唯一的手工动作（自动投放关闭、新成员加入），一次确认卡。") }}</div>
+
+  <details style="margin-top:var(--sp-3)">
+    <summary class="muted" style="cursor:pointer">展开管理（家 · 改名 · 说明 · 可并入）</summary>
+
+    <div class="muted" style="margin-top:var(--sp-2)">家 <code>{{ block.home or "（没有家）" }}</code>{% if block.info and block.info.branch %} ｜ 分支 {{ block.info.branch }}{% endif %}</div>
+
+    <div style="display:flex;gap:var(--sp-3);flex-wrap:wrap;margin-top:var(--sp-3)">
+      <form method="post" action="{{ url_for('units_rename') }}" style="display:flex;gap:var(--sp-1);align-items:center">
+        <input type="hidden" name="unit" value="{{ block.unit_id }}">
+        {# 预填=显示名（topics 标签，M4 唯一来源）——「用户看到的名字」就是输入框里的名字。原值 unit.name（登记名）。#}
+        <input name="name" value="{{ block.display_name or '' }}" placeholder="协作主题名称，例如「ACPE 采集改造」"
+               style="min-width:240px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
+        <button type="submit" class="ghost">改名</button>
+      </form>
+      <form method="post" action="{{ url_for('units_org') }}" style="display:flex;gap:var(--sp-1);align-items:center">
+        <input type="hidden" name="unit" value="{{ block.unit_id }}">
+        <input name="org_path" value="{{ unit.org_path or '' }}" placeholder="组织路径 host/owner/repo（可留空）"
+               style="min-width:240px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
+        <button type="submit" class="ghost">设组织路径</button>
+      </form>
+    </div>
+
+    <form method="post" action="{{ url_for('units_intent') }}" style="display:flex;gap:var(--sp-2);align-items:center;margin-top:var(--sp-3);flex-wrap:wrap">
+      <input type="hidden" name="unit" value="{{ block.topic.topic_id if block.topic else (unit.name or unit.unit_id) }}">
+      <span class="muted" style="min-width:64px">一句说明</span>
+      <input name="intent" value="{{ (block.topic.intent if block.topic else '') or '' }}"
+             placeholder="包含什么、明确不含什么"
+             style="flex:1;min-width:320px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-2)">
+      {# placeholder 里那半句「——这是归类判据，不是简介；不进任何导出物」移出输入框，
+         框内只留"该写什么"。判据身份与"不进导出物"进 ⓘ（同一条 tip 宏，读屏与键盘都够得到）。#}
+      {{ tip("这段说明是归类的依据，不会出现在任何导出物里") }}
+      <button type="submit" class="ghost">保存说明</button>
+    </form>
+    <div class="muted" style="margin-top:var(--sp-1)">
+      改说明只影响<b>下一次</b>归类，已入选的会话不会被重判；清空即删除判据。
+      {# 删掉「（实测同一批候选：只给主题名 0 条，加一句说明 6 条）」。
+         那是我们做这条判断时的论据，不是用户当下能核对或据以决定的东西；论据留在这里当代码注释。
+         被钉的仍是前半句（test_an_empty_intent_is_announced_as_a_degradation）——
+         这条把「没有说明时自动归类会退化。」搬到摘要面了，它不许跟着这段进 details。#}
+    </div>
+
+    {# 角色表卡与接力时刻/历史整体上移到上方「接力」卡（管理区瘦身，
+       摘要句随之去掉「角色表」）。原版式。#}
+
+    {# 注入源卡整体退役（select+「注入到这里」）——注入源 ≡ 服役资产，
+       状态由 hero 承载，唯一手工动作=hero 行末「重新投放」。#}
+
+    {# 挂主题的口子从发现页搬到这里——**block 就是主题**，所以每行一个 form、
+       hidden unit 恒等于本 block 的 unit_id，不放 `<select>`。
+       这一块的形状由 `test_the_theme_page_offers_joining_each_registered_outsider` 按"每个实例"逐 form 判，
+       发现页那边由 `test_discover_no_longer_offers_joining_a_theme` 钉它不再出现。#}
+    {% if block.others %}
+    <div class="muted" style="margin:var(--sp-3) 0 var(--sp-1)"><b>可并入这个协作主题的工作区</b></div>
+    <table>
+      <tr><th style="width:47%">目录</th><th style="width:26%">它自称属于哪个协作主题</th><th style="width:27%">加入</th></tr>
+      {% for w in block.others %}
+      <tr>
+        <td><strong>{{ w.name }}</strong><br><code>{{ w.path }}</code></td>
+        <td class="muted">{{ unit_names.get(w.unit_id) or ("没有协作主题" if w.unit_id else "无身份卡") }}
+          {% if w.unit_id %}<details><summary>详情</summary><code>{{ w.unit_id }}</code></details>{% endif %}</td>
+        <td>
+          <form method="post" action="{{ url_for('units_join') }}" style="display:flex;gap:var(--sp-1);align-items:center">
+            <input type="hidden" name="unit" value="{{ block.unit_id }}">
+            <input type="hidden" name="path" value="{{ w.path }}">
+            <input type="hidden" name="from" value="units_page">
+            <button type="submit" class="ghost">加入这个协作主题</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+
+
+    {# 删主题的入口挂在**每个 block 自己**的详情里，带上本 block 的 unit_id（不做下拉、不混选择）。
+       从抬头移进详情，不再常驻可见面；红色分级属机会点 3，本轮不做。 #}
+    <div style="margin-top:var(--sp-3)"><a class="danger" style="padding:var(--sp-1) 10px;font-size:var(--fs-2)"
+         href="{{ url_for('unit_delete_confirm', unit=block.unit_id) }}">删除这个协作主题</a></div>
+    {# 退成纯工作区：只改「它算不算一条协作主题」这一件事。与上面那条删除的区别写在确认页上——
+       那条会摘注入、删身份卡、清注册表指针；这条三样都不动。放在本 block 的详情里，带自己的 unit_id。 #}
+    <div style="margin-top:var(--sp-1)"><a style="padding:var(--sp-1) 10px;font-size:var(--fs-2)"
+         href="{{ url_for('unit_retire_confirm', unit=block.unit_id) }}">退成纯工作区（身份卡与说明都留）</a></div>
+  </details>
+</div>
+{%- endmacro %}

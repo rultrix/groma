@@ -1,28 +1,13 @@
 {% extends "base.html" %}
-{% from "_ui.html" import tip %}
+{% from "_ui.html" import tip, flash %}
 {% block body %}
 <h1>发现</h1>
-<div class="muted" style="margin:-8px 0 14px">
-  <b>作用域只在这一页生效</b>：先选一个工作区，再看它的采集面；概览 / 活动 / 观测是整机口径，不受这里影响。
-  {# D2：原来这里还有一句「0 条会话在这里要能说出是哪一种 0——真没有 / 根没申报 /
-     报了根却归不到任何工作区」。那是设计目标自述，说给用户听不产生任何动作；
-     能力本身在「我的工作区」清单的「0 条的原因」列里，那一列才是承载。裁定与出处：PROPOSAL §4.3 D2。 #}
-</div>
+{{ flash(error, notice) }}
+
 
 {# 这一页只回答「要不要让 Groma 看着这个目录」，不再问「挂哪个主题」——
    后者是主题页的动作（`block.others` 在 W9 渲染）。所以这块**常驻**、不分首启态，
    表单里**没有** `<select name="unit">`，也不写作用域（添加的对象是"本机登记"，不是某个区）。 #}
-<div class="card">
-  <div style="font-weight:700;margin-bottom:8px">添加工作区</div>
-  <form method="post" action="{{ url_for('workspaces_add') }}" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-    <input type="hidden" name="from" value="discover_page">
-    <input name="path" placeholder="本地目录绝对路径（无需 git）" required
-           style="flex:1;min-width:300px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
-    <button type="submit">添加</button>
-    <span class="muted">只登记到本机、不挂协作主题。挂协作主题在协作主题页；Groma 可以没有协作主题，但不能没有工作区。</span>
-  </form>
-</div>
-
 {% if chosen %}
 {# 切换压成一张卡——「当前查看」+ 原生下拉 + 「查看」，零 JS 的 GET 表单。
    采集面紧跟其后（位置与区数无关）；清单置底。pills 删除（`.scope-switch`）。
@@ -33,11 +18,12 @@
     {% if current and current.is_boot_root %}<span class="badge off">Groma 启动目录</span>{% endif %}</div>
   <form method="get" action="{{ url_for('discover_page') }}"
         style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-    <span class="muted">切换到</span>
-    <select name="ws" style="padding:7px;border:1px solid #a7f3d0;border-radius:8px;font-size:14px;background:#fff;color:#065f46;max-width:420px">
+    <span class="muted">切换到</span>{{ tip("作用域只在这一页生效：先选一个工作区，再看它的采集面；概览 / 活动 / 观测是整台机器，不受这里影响。") }}
+    <select name="ws" style="padding:7px;border:1px solid var(--line-strong);border-radius:8px;font-size:14px;background:#fff;color:var(--ink);max-width:420px">
       {% for option in scope_options %}<option value="{{ option.path }}"{% if option.selected %} selected{% endif %}>{{ option.label }}{% if option.is_boot_root %}（Groma 启动目录）{% endif %}</option>{% endfor %}
     </select>
-    <button type="submit">查看</button>
+    {# 作用域切换不是主动作：本页那枚实心是「添加」（§3.4 每视图实心 ≤1）。 #}
+    <button type="submit" class="ghost">查看</button>
   </form>
 </div>
 
@@ -45,24 +31,23 @@
    A 本机装着的 Harness（信息块，无按钮）→ B 这个区的采集根（唯一「申报这个根」入口）
    → C 现在申报着的根（可移除）。卡头保留「申报到：<name>」；「当前作用域」那句归切换卡。 #}
 <div class="card">
-  <div class="muted" style="margin-bottom:8px"><b>这个区的采集面</b> —— <code>{{ chosen }}</code>
-    —— 以下操作写进这一个区：申报到：<b>{{ chosen_name }}</b></div>
+  <div class="muted" style="margin-bottom:8px"><b>这个区的采集面</b> —— <code>{{ chosen }}</code></div>
 
   {# A · 本机装着的 Harness：只说"装了什么、这区采了多少、哪些没申报"。
      原来的「加入」按钮删掉——它和下面 B 表的「申报这个根」是同一个动作、
      两个名字。`candidates` 的 `declared` 只对当前选中区算，本来就只适合当信息。 #}
   <div style="margin-top:4px">
-    <div class="muted" style="margin-bottom:4px"><b>本机装着的 Harness</b>（信息；申报入口在下面的采集根表里）</div>
+    <div class="muted" style="margin-bottom:4px"><b>本机装着的 Harness</b></div>
     {% for c in candidates %}
-    <div style="border-top:1px solid #e2e8f0;padding:10px 0">
+    <div style="border-top:1px solid var(--line-strong);padding:10px 0">
       <div style="display:flex;justify-content:space-between;gap:16px;align-items:flex-start">
         <div>
           <div><strong>{{ c.name }}</strong> <span class="muted">{{ c.harness }}</span></div>
           <div class="muted" style="margin-top:4px"><code>{{ c.root }}</code>{% if c.include %} · 子路径 {{ c.include }}{% endif %}</div>
         </div>
         <div>
-          {% if c.declared %}<span class="badge on">已申报</span>
-          {% elif c.exists %}<span class="badge off">没申报</span>
+          {% if c.declared %}<span class="badge on">采集中</span>
+          {% elif c.exists %}<span class="badge off">未纳入</span>
           {% else %}<span class="muted">未安装</span>{% endif %}
         </div>
       </div>
@@ -73,19 +58,22 @@
       <div class="muted" style="margin-top:6px"
            {% if c.breakdown == 'database' %}title="计数来自 Qoder 数据库"{% elif c.breakdown == 'cwd-preview' %}title="计数来自 cwd 预览"{% endif %}>
         本区 <strong>{{ c.inside }}</strong> / 共 {{ c.total }}
-        {% if c.outside %}· 会被排除 {{ c.outside }}{% endif %}
         {% if c.no_cwd %}· 无 cwd {{ c.no_cwd }}{% endif %}
       </div>
+      {# 6c：Agent 明细收进折面——summary 自述「几家、多少条」，概览一行看得懂；点开才是子表。 #}
       {% if c.agents %}
-      <table style="margin-top:8px">
-        <tr><th style="width:55%">Agent</th><th>本项目会话</th></tr>
-        {% for a in c.agents %}
-        <tr>
-          <td>{{ a.name }}{% if a.kind == 'sub' %} <span class="muted">（子 Agent）</span>{% elif a.kind == 'unregistered' %} <span class="muted">（未登记）</span>{{ tip("未登记：数据库有记录，缺工作区的 .qoder/agents 配置") }}{% endif %}</td>
-          <td>{{ a.sessions }}</td>
-        </tr>
-        {% endfor %}
-      </table>
+      <details style="margin-top:8px">
+        <summary class="muted" style="cursor:pointer">按 Agent 拆分（{{ c.agents|length }} 个，共 {{ c.inside }} 条会话）</summary>
+        <table style="margin-top:6px">
+          <tr><th style="width:55%">Agent</th><th>本项目会话</th></tr>
+          {% for a in c.agents %}
+          <tr>
+            <td>{{ a.name }}{% if a.kind == 'sub' %} <span class="muted">（子 Agent）</span>{% elif a.kind == 'unregistered' %} <span class="muted">（未登记）</span>{{ tip("未登记：数据库有记录，缺工作区的 .qoder/agents 配置") }}{% endif %}</td>
+            <td>{{ a.sessions }}</td>
+          </tr>
+          {% endfor %}
+        </table>
+      </details>
       {% endif %}
       {% endif %}
     </div>
@@ -99,14 +87,14 @@
 
   {# B · 这个区的采集根：唯一的「申报这个根」入口。#}
   <div style="margin-top:14px">
-    <div class="muted" style="margin-bottom:6px"><b>这个区的采集根</b>（每家 Harness 一个根；申报一次，这一区就开始采它）</div>
+    <div class="muted" style="margin-bottom:6px"><b>这个区的采集目录</b></div>
     <table>
-      <tr><th style="width:12%">Harness</th><th>采集根</th><th style="width:10%">申报</th><th style="width:12%">本机实物</th><th>动作</th></tr>
+      <tr><th style="width:12%">Harness</th><th>采集目录</th><th style="width:10%">纳入采集</th><th style="width:12%">本机实物</th><th>动作</th></tr>
       {% for root in root_rows %}
       <tr>
         <td><strong>{{ root.family }}</strong></td>
         <td><code>{{ root.subroot }}</code><div class="muted">{{ root.home_path }}</div></td>
-        <td>{% if root.declared_include %}<span class="badge on">已申报</span>{% else %}<span class="badge off">没申报</span>{% endif %}</td>
+        <td>{% if root.declared_include %}<span class="badge on">采集中</span>{% else %}<span class="badge off">未纳入</span>{% endif %}</td>
         <td>{% if not root.exists %}<span class="muted">无</span>{% else %}{{ root.files }} 个转写文件{% endif %}</td>
         <td>
           {% if root.exists and not root.declared_include %}
@@ -121,35 +109,36 @@
                写进另一个工作区。整页级断言会被别处表单掩盖，
                所以守卫是 test_every_declare_form_carries_the_displayed_workspace（逐个表单查）。 #}
             <input type="hidden" name="ws" value="{{ chosen or '' }}">
-            <button type="submit">申报这个根</button>
+            {# 每一行一枚，不是整页主动作——走 ghost（§3.4 每视图实心 ≤1；本页那枚是「添加」）。 #}
+            <button type="submit" class="ghost">纳入采集</button>
           </form>
-          {% elif root.declared_include %}<span class="muted">已在采</span>{% endif %}
+          {% else %}
+            {# 停止采集只对目录还在的行给出口：目录已不在的登记行在这里删不掉（仓规「死登记行」那一族）。
+               行内原地二次确认（details）：第一下展开确认条，第二下才真正 POST——两步语义不变，不必为这颗按钮翻页。 #}
+            {% set src = (declared | selectattr("harness", "equalto", root.harness) | list | first) %}
+            {% if src and root.exists %}
+            <details class="inline-confirm">
+              <summary>停止采集</summary>
+              <div class="inline-confirm-body">
+                <span>确认停止采集 <code>{{ src.name }}</code>？只是不再采集：会话文件一个不动，已采到的摘要也还在。</span>
+                <form method="post" action="{{ url_for('sources_remove') }}" style="display:inline">
+                  <input type="hidden" name="name" value="{{ src.name }}">
+                  <input type="hidden" name="ws" value="{{ chosen or '' }}">
+                  <button type="submit" class="danger">确认移除</button>
+                </form>
+                <a href="{{ url_for('discover_page', ws=chosen or '') }}">取消</a>
+              </div>
+            </details>
+            {% else %}<span class="muted">已在采</span>{% endif %}
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
+      <tfoot><tr><td colspan="5">共 {{ root_rows|length }} 个采集根 · {{ root_rows | selectattr("declared_include") | list | length }} 个采集中</td></tr></tfoot>
     </table>
   </div>
 
-  {# C · 现在申报着的根（可移除）。 #}
-  {% if declared %}
-  <div style="margin-top:14px">
-    <div class="muted" style="margin-bottom:4px"><b>现在申报着的根</b>（取消=移除，不删任何数据）</div>
-    <table>
-      <tr><th>名字</th><th>路径</th><th>子路径</th><th></th></tr>
-      {% for source in declared %}
-      <tr>
-        <td>{{ source.name }}{% if source.family and source.family != source.name %} <span class="muted">{{ source.family }}</span>{% endif %}</td>
-        <td><code>{{ source.path }}</code></td>
-        <td>{% for item in source.include %}<code>{{ item }}</code> {% endfor %}</td>
-        <td>
-          <a href="{{ url_for('sources_remove_confirm', name=source.name, ws=chosen or '') }}"
-             class="danger" style="font-size:14px;text-decoration:none">移除这个根</a>
-        </td>
-      </tr>
-      {% endfor %}
-    </table>
-  </div>
-  {% endif %}
+  {# C 表已并入 B（6d）：B 表现有「纳入采集 / 停止采集」双态，每个动作仍是独立 <form>/<a>，hidden `ws` 守卫原位。 #}
 </div>
 {% endif %}
 
@@ -157,11 +146,14 @@
    （既有测试取"这一行最后一个 td"，加尾列会让它读到动作格）。行链接 = 从诊断行跳到该区查看，
    可见 affordance 仍是下划线 + 「查看 ›」。 #}
 <div class="card">
-  <div class="muted" style="margin-bottom:6px"><b>我的工作区（{{ workspace_rows|length }}）</b> · 点一行查看或切换</div>
+  <div class="muted" style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <b>我的工作区（{{ workspace_rows|length }}）</b>
+    {% if workspace_rows %}<a class="action" href="{{ url_for('workspaces_new_page') }}">+ 添加工作区</a>{% endif %}
+  </div>
   <table>
-    <tr><th style="width:22%">工作区</th><th>已采</th><th>上次采集</th><th>申报的采集根</th><th>0 条的原因</th></tr>
+    <tr><th style="width:22%">工作区</th><th>已采</th><th>上次采集</th><th>纳入采集的目录</th><th>0 条的原因</th></tr>
     {% for row in workspace_rows %}
-    <tr {% if row.selected %}style="background:#f0fdfa"{% endif %}>
+    <tr {% if row.selected %}style="background:var(--accent-tint)"{% endif %}>
       <td>
         <a href="{{ url_for('discover_page') }}?ws={{ row.path|urlencode }}" style="text-decoration:underline"><strong>{{ row.name }}</strong><span class="muted" style="font-weight:400;white-space:nowrap"> 查看 ›</span></a>
         {% if row.selected %}<span class="badge on" style="margin-left:6px">当前查看</span>{% endif %}
@@ -194,10 +186,10 @@
            ③ 没证据那条改指向「这个区的采集面」的「本机实物」列——那一列才是承载证据的地方
               。#}
         {% set undeclared = candidates | selectattr("exists") | rejectattr("declared") | map(attribute="name") | list if row.selected else [] %}
-        {% if row.collected == 0 and undeclared %}申报的根里没有 {{ undeclared | join("、") }}（本机装着），所以这区的它们永远是 0
-        {% elif row.sources and row.collected == 0 and row.outside %}申报了根；{{ row.outside }} 条会话归在别的工作区
-        {% elif row.sources and row.collected == 0 %}申报了根但一条没采到——看「这个区的采集面」里逐家 Harness 的「本机实物」列
-        {% elif not row.sources %}没有采集根，所以永远是 0
+        {% if row.collected == 0 and undeclared %}{{ undeclared | join("、") }}（本机装着）未纳入采集
+        {% elif row.sources and row.collected == 0 and row.outside %}已纳入采集；{{ row.outside }} 条会话归在别的工作区
+        {% elif row.sources and row.collected == 0 %}已纳入采集但一条没采到——看「这个区的采集面」里逐家 Harness 的「本机实物」列
+        {% elif not row.sources %}未纳入采集
         {% elif row.outside %}{{ row.outside }} 条在别的工作区
         {% else %}—{% endif %}
         {% if row.outside_cwds %}
@@ -206,7 +198,7 @@
       </td>
     </tr>
     {% endfor %}
-    {% if not workspace_rows %}<tr><td colspan="5" class="muted">本机还没有登记任何工作区。</td></tr>{% endif %}
+    {% if not workspace_rows %}<tr><td colspan="5" class="muted">本机还没有登记任何工作区。<a class="primary" href="{{ url_for('workspaces_new_page') }}" style="margin-left:8px">+ 添加工作区</a></td></tr>{% endif %}
   </table>
 </div>
 {% endblock %}

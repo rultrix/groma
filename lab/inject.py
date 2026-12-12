@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from . import hooks, surface, unitmatch
+from . import hooks, legs, surface, unitmatch
 from .asset import find_asset
 from .workspace import LabError, load_unit, meta_dir, read_json, utc_stamp
 
@@ -175,10 +175,11 @@ def inject_unit(root: Path, asset_id: str, faces: list[str] | None = None,
         raise LabError("%s 会被版本库跟踪，需要显式 --allow-project-file 才写" % "、".join(blocked))
     # 投影：按面所属 harness 查角色表插视角句 + 对本区净增益折叠；载荷（hook 面）单独按 hook harness 渲染。
     hook_harness = sorted(surface.HOOK_HARNESSES)[0] if surface.uses_hook(seen) else None
+    leg = legs.build(root)
     body = surface.project_text_for(
         unit, rows, asset, root.as_posix(),
         harness=hook_harness, role=_role_for(unit.get("unit_id"), hook_harness),
-        viewer_session_ids=_viewer_session_ids(asset, root))
+        viewer_session_ids=_viewer_session_ids(asset, root), leg=leg)
     # 载荷永远先写：它是 hook 的读取源，待在 .groma/ 里，项目目录因此少一个被跟踪文件
     payload = surface.write_payload(root, body)
     results = []
@@ -188,7 +189,7 @@ def inject_unit(root: Path, asset_id: str, faces: list[str] | None = None,
         face_body = surface.project_text_for(
             unit, rows, asset, root.as_posix(),
             harness=face_harness, role=_role_for(unit.get("unit_id"), face_harness),
-            viewer_session_ids=_viewer_session_ids(asset, root))
+            viewer_session_ids=_viewer_session_ids(asset, root), leg=leg)
         record = surface.apply_block(root, face["path"], unit["unit_id"], asset_id, face_body)
         results.append({**record, "face": name, "trust": face["trust"], "note": face["note"]})
 
@@ -308,7 +309,7 @@ def refresh(root: Path) -> dict:
         surface.write_manifest(root, book)
         return {"workspace": root.as_posix(), "state": "paused", "reason": gate["reason"], "changed": existed}
     body = surface.project_text(unitmatch.resolve_unit(asset["unit_id"]), unitmatch.unit_rows(asset["unit_id"]),
-                                asset, root.as_posix())
+                                asset, root.as_posix(), leg=legs.build(root))
     payload = surface.write_payload(root, body)
     book["payload"] = {"sha256": payload.get("sha256"), "written_at": utc_stamp()}
     if payload.get("changed"):

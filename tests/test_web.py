@@ -67,6 +67,27 @@ def outside_details_blocks(body: str) -> str:
         body = stripped
 
 
+def visible_text(body: str) -> str:
+    """可见面上的纯文字：剔 style/script；折叠面只留 summary（summary 是看得见的入口）。
+
+    与 `tools/ui_copy_audit.py` 同一把尺：ⓘ 文案在 `data-tip` 属性里，剥标签后不算可见；
+    `<details>` 的正文不算可见，但它的 `<summary>` 算。
+    """
+    text = re.sub(r"<(style|script)\b[^>]*>[\s\S]*?</\1>", " ", body, flags=re.IGNORECASE)
+
+    def keep_summary(match: "re.Match[str]") -> str:
+        found = re.search(r"<summary\b[^>]*>([\s\S]*?)</summary>", match.group(0), flags=re.IGNORECASE)
+        return (" " + found.group(1) + " ") if found else " "
+
+    innermost = re.compile(r"<details\b[^>]*>(?:(?!<details\b)[\s\S])*?</details>", flags=re.IGNORECASE)
+    while True:
+        stripped = innermost.sub(keep_summary, text)
+        if stripped == text:
+            break
+        text = stripped
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text)).strip()
+
+
 @unittest.skipUnless(HAVE_FLASK, "Flask is not installed in this interpreter")
 class WebTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -125,7 +146,8 @@ class WebTests(unittest.TestCase):
         ]
         path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
                         encoding="utf-8", newline="\n")
-        body = self.client.get("/units").get_data(as_text=True)
+        # 链路折面随主题 block 搬进独立详情页（/units 只留摘要行）。
+        body = self.client.get("/units/" + load_unit(self.root)["unit_id"]).get_data(as_text=True)
         self.assertIn("上次归类成功", body)
         self.assertIn("上次尝试", body)
         self.assertIn("失败：命令行失败", body)
@@ -138,12 +160,14 @@ class WebTests(unittest.TestCase):
         body = response.get_data(as_text=True)
         # 头部句正向化——说「是什么」，不说「不是什么」；
         # 实现判据仍钉在 ⓘ（「判据：units.json 里标了人建的…」那条 tip 原样保留）。
-        self.assertIn("协作主题是<b>本机协作的记账单位</b>", body)
-        self.assertIn("不需要 GitHub", body)  # local-only merge is first-class, no remote needed
+        self.assertIn("协作主题是本机协作的记账单位", body)  # 折进 ⓘ（属性里）
+        self.assertIn("本页只列", body)
+        self.assertNotIn("本机协作的记账单位", visible_text(body), "记账单位定义又回到可见面")
+        self.assertNotIn("不需要 GitHub", visible_text(body), "本地合并的说明又回到可见面")
         # 改写这一行：原句钉的是「并入工作区在」——发现页改版后**变成谎话**
         # （发现页不再并入主题，挂主题搬到主题页每个 block 下面）。强度不变：仍钉"这页把两轴的去处说清楚"，
         # 只是对象换成新句子。旧句子在改前必绿（@见 CHECK 的 W9 段）、未修版上被新钉子打红、实现后绿。
-        self.assertIn("建好后在它的详情里可以把别的工作区并进来", body)  # joining lives on this page now; 发现 only registers folders
+        self.assertNotIn("建好后可在详情里把别的工作区并进来", body)  # 建页才有这句的 ⓘ；列表页不再常驻
         self.assertIn("units.json", body)
 
     def test_units_rename_and_join_via_web(self) -> None:
@@ -152,17 +176,19 @@ class WebTests(unittest.TestCase):
         self.assertEqual(
             self.client.post("/units/rename", data={"name": "ACPE 采集改造"}).status_code, 303
         )
-        self.assertIn("ACPE 采集改造", self.client.get("/units").get_data(as_text=True))
+        detail = "/units/" + load_unit(self.root)["unit_id"]
+        self.assertIn("ACPE 采集改造", self.client.get(detail).get_data(as_text=True))
         self.assertEqual(self.client.post("/units/join", data={"path": str(sibling)}).status_code, 303)
-        self.assertIn(sibling.name, self.client.get("/units").get_data(as_text=True))
+        # 成员表与「可并入」候选表都在详情页（/units 一行摘要）。
+        self.assertIn(sibling.name, self.client.get(detail).get_data(as_text=True))
 
     def test_joined_member_shows_up_in_unit_scoped_pages(self) -> None:
         sibling = Path(self._tmp.name) / "sibling"
         sibling.mkdir()
         self.assertEqual(self.client.post("/units/join", data={"path": str(sibling)}).status_code, 303)
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + load_unit(self.root)["unit_id"]).get_data(as_text=True)
         self.assertIn(sibling.as_posix(), body)
-        self.assertIn("未声明采集根", body)  # honest: joined, but nothing has been collected there yet
+        self.assertIn("未纳入采集", body)  # 刀八 术语审（申报→纳入采集），原句见 git 历史  # honest: joined, but nothing has been collected there yet
         self.assertFalse((sibling / ".groma").exists())  # joining still writes nothing into the folder
         self.assertIn("2 个工作区", self.client.get("/evidence").get_data(as_text=True))
         # 资产单例化改写（F10 的测试）：手工表单随草稿退役，
@@ -186,7 +212,9 @@ class WebTests(unittest.TestCase):
     def test_units_page_injection_column_tells_the_truth(self) -> None:
         add_source(self.root, "src", str(self.src), include=["projects"])
         catchup(self.root, force=True)
-        self.assertIn("未注入", self.client.get("/units").get_data(as_text=True))
+        # 注入位置/投递状态两列随工作区表搬进详情页（/units 只留摘要行）。
+        detail = "/units/" + load_unit(self.root)["unit_id"]
+        self.assertIn("未注入", self.client.get(detail).get_data(as_text=True))
 
         asset = build_asset(self.root, "注入验收", [("src", "projects/s.jsonl")])
         # 改写，apply 不再读请求 asset_id（注入源 ≡ 服役资产）——
@@ -204,26 +232,26 @@ class WebTests(unittest.TestCase):
         payload = self.root / ".groma" / "injections" / "payload.md"
         self.assertIn("项目全景", payload.read_text(encoding="utf-8"))
 
-        after = self.client.get("/units").get_data(as_text=True)
-        self.assertIn("载荷就绪 · 无装载面", after)  # 没有装载面在用，就不许显示"投放中"
+        after = self.client.get(detail).get_data(as_text=True)
+        self.assertIn("注入内容就绪 · 没有可用注入位置", after)  # 刀二 术语审（载荷→注入内容、装载面→注入位置），原句见 git 历史；没有注入位置在用，就不许显示"投放中"
         self.assertNotIn("投放中", after)
         self.assertIn("注册 Qoder hook", after)
 
         self.assertEqual(
             self.client.post("/unit/inject/hook", data={"path": str(self.root), "confirm": "1"}).status_code, 303
         )
-        self.assertIn("投放中", self.client.get("/units").get_data(as_text=True))
+        self.assertIn("投放中", self.client.get(detail).get_data(as_text=True))
         # 没跑过一次会话，就不该出现"上次送达"
-        self.assertNotIn("上次送达", self.client.get("/units").get_data(as_text=True))
+        self.assertNotIn("上次送达", self.client.get(detail).get_data(as_text=True))
 
         self.client.post("/unit/inject/hook", data={"path": str(self.root), "off": "1"})
-        self.assertIn("载荷就绪 · 无装载面", self.client.get("/units").get_data(as_text=True))
+        self.assertIn("注入内容就绪 · 没有可用注入位置", self.client.get(detail).get_data(as_text=True))  # 刀二 术语审，原句见 git 历史
         self.assertEqual(self.client.post("/unit/inject/stop", data={"path": str(self.root)}).status_code, 303)
         # 改写（总书逐刀改写点名）：stop 语义从「整体停发」升为「按区暂停」——
         # 主题级源不变，这一区载荷摘掉、亮「已停发」并给「恢复投递」；不再回到「未注入」。
         # 原测试（断言停发后整页回到「未注入」）。
         self.assertFalse(payload.exists())
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get(detail).get_data(as_text=True)
         self.assertIn("已停发", body)
         self.assertIn("恢复投递", body)
         self.assertNotIn("未注入", body)
@@ -236,7 +264,8 @@ class WebTests(unittest.TestCase):
         sibling.mkdir()
         self.assertEqual(self.client.post("/units/join", data={"path": str(sibling)}).status_code, 303)
         build_asset(self.root, "默认家", [("src", "projects/s.jsonl")])
-        body = self.client.get("/units").get_data(as_text=True)
+        # 「依附工作区」下拉随新建表单搬到独立建页（/units/new）。
+        body = self.client.get("/units/new").get_data(as_text=True)
         self.assertIn('<option value="%s" selected>' % self.root.as_posix(), body)
         self.assertIn('<option value="%s">' % sibling.as_posix(), body)
 
@@ -255,7 +284,7 @@ class WebTests(unittest.TestCase):
         body = self.client.get("/discover").get_data(as_text=True)
         for name in ("qoder", "codex", "claude"):
             self.assertIn(name, body)
-        self.assertIn("不挂协作主题", body)  # K10 (b): 导航写「主题」，正文就不许再写 Unit
+        self.assertIn("整台机器", body)  # K10 (b): 正文用主题这个词；作用域说明改在「切换到」旁
         self.assertIn("Agent", body)
 
     def test_add_source_from_discover(self) -> None:
@@ -348,7 +377,8 @@ class WebTests(unittest.TestCase):
         self.assertTrue((other / ".groma" / "unit.json").is_file())
         self.assertEqual(load_unit(other)["unit_id"], unit_id)  # no second Unit around the same work
         self.assertEqual(self.client.get("/healthz").get_json()["workspace"], other.as_posix())
-        body = self.client.get("/units").get_data(as_text=True)
+        # 工程键与成员目录都在详情页（列表页一行摘要只剩家）。
+        body = self.client.get("/units/" + unit_id).get_data(as_text=True)
         self.assertIn(unit_id, body)  # the page is still about the same Unit
         self.assertIn(self.root.as_posix(), body)  # the folder it left is still listed
 
@@ -436,7 +466,7 @@ class WebTests(unittest.TestCase):
         built = _build(self.root, "草稿一", [("src", "projects/s.jsonl")])
         body = self.client.get("/assets").get_data(as_text=True)
         self.assertIn("草稿一", body)
-        self.assertIn("未服役", body)
+        self.assertIn("未生效", body)  # 刀三 术语审（服役→生效族），原句见 git 历史
 
     def test_assets_page_has_no_free_target_selector(self) -> None:  # A1-1
         add_source(self.root, "src", str(self.src), include=["projects"])
@@ -560,11 +590,13 @@ class WebTests(unittest.TestCase):
         self.client.post("/workspaces/add", data={"path": str(live), "from": "discover_page"})
         ghost = self._dead_registration()
 
-        body = self.client.get("/units").get_data(as_text=True)
-        forms = re.findall(r'<form method="post" action="/units/join".*?</form>', body, re.S)
+        # 「可并入」候选表搬进详情页；「失效的登记」摘要段留在列表页。
+        detail = self.client.get("/units/" + load_unit(self.root)["unit_id"]).get_data(as_text=True)
+        forms = re.findall(r'<form method="post" action="/units/join".*?</form>', detail, re.S)
         self.assertTrue([f for f in forms if live.as_posix() in f], "活的工作区被一起挡在候选表外了")
         self.assertFalse([f for f in forms if ghost.as_posix() in f],
                          "目录已不存在的登记行仍以「可并入这个协作主题的工作区」出现")
+        body = self.client.get("/units").get_data(as_text=True)
         self.assertIn("失效的登记", body)
         links = [unquote(h) for h in re.findall(r'href="([^"]+)"', body)]
         exits = [h for h in links if "/workspaces/forget/confirm" in h]
@@ -602,7 +634,8 @@ class WebTests(unittest.TestCase):
 
         location = unquote(self.client.post(
             "/workspaces/forget", data={"path": str(self.root), "confirm": "1"}).headers["Location"])
-        self.assertIn("移除工作区", location)
+        # back() 把文案换成 token（Location 只有 error=<token>），文案要跟随后在页面上看。
+        self.assertIn("移除工作区", self.client.get(location).get_data(as_text=True))
         self.assertTrue((self.root / ".groma").is_dir(), "越界的一步居然动了启动目录")
 
     def test_assets_h1_drops_the_draft_word_and_history_folds_away(self) -> None:
@@ -622,8 +655,9 @@ class WebTests(unittest.TestCase):
         inject_theme(self._root_unit_id(), build_asset(
             self.root, "服役资产", [("src", "projects/s.jsonl")])["asset_id"])
         body = self.client.get("/assets").get_data(as_text=True)
-        self.assertIn("<h1>上下文资产</h1>", body)
+        self.assertIn("<h1>资产</h1>", body)  # 导航标签与 h1 统一：上下文资产 → 资产
         self.assertNotIn("<h1>上下文资产草稿</h1>", body)
+        self.assertNotIn("<h1>资产草稿</h1>", body)
         self.assertNotIn("另有", body)
         self.assertNotIn("注入到这里", body, "资产页还留着注入入口")
 
@@ -685,9 +719,10 @@ class WebTests(unittest.TestCase):
         asset = build_asset(self.root, "唯一草稿", [("src", "projects/s.jsonl")])
         body = self.client.get("/assets").get_data(as_text=True)
         self.assertEqual(body.count('data-topic="'), len(topics_mod.list_topics()))
-        # 资产单例化改写：删除 href 与落锚资产下拉退役，
-        # 同一份资产在页上恰好运 2 处（行内 code、导出 hidden）。
-        self.assertEqual(body.count(asset["asset_id"]), 2, "同一份资产在页上不是恰好 2 处")
+        # 资产单例化改写：删除 href 与落锚资产下拉退役；
+        # 0.72.0 起 id 收进 ⓘ（属性里）与导出 hidden，可见面只留资产名。
+        self.assertNotIn(asset["asset_id"], visible_text(body), "资产 id 又回到可见面")
+        self.assertIn(asset["asset_id"], body, "id 连 ⓘ/导出 hidden 里都没有了")
 
     def test_block_header_names_the_theme_not_a_workspace_list(self) -> None:  # A2-2
         from lab import topics as topics_mod
@@ -746,7 +781,7 @@ class WebTests(unittest.TestCase):
 
     def test_reforge_route_and_buttons_exist(self) -> None:  # A3-1
         self._theme_with_evidence()
-        units = self.client.get("/units").get_data(as_text=True)
+        units = self.client.get("/units/" + load_unit(self.root)["unit_id"]).get_data(as_text=True)
         assets = self.client.get("/assets").get_data(as_text=True)
         self.assertIn('action="/topic/reforge"', units)
         self.assertIn('action="/topic/reforge"', assets)
@@ -763,12 +798,12 @@ class WebTests(unittest.TestCase):
         assets = self.client.get("/assets").get_data(as_text=True)
         self.assertIn('<span class="block-actions">', assets)
         self.assertIn('<button type="submit" class="reforge" '
-                      'title="按主题说明重铸——没变不重铸；别人的资产绝不顶掉">重铸</button>', assets)
-        units = self.client.get("/units").get_data(as_text=True)
-        self.assertIn('<button type="submit" class="reforge" '
-                      'title="按主题说明重铸——没变不重铸；别人的资产绝不顶掉">立即重铸</button>', units)
-        self.assertNotIn('class="ghost" style="padding:2px 8px;font-size:12px">重铸', assets)
-        self.assertRegex(assets, r"button\.reforge\s*\{[^}]*background:\s*(?:var\(--teal\)|#(?!fff))")
+                      'title="按主题说明重建——没变不重建；别人的资产绝不顶掉">重建</button>', assets)
+        units = self.client.get("/units/" + load_unit(self.root)["unit_id"]).get_data(as_text=True)
+        self.assertIn('<button type="submit" class="reforge primary-btn" '
+                      'title="按主题说明重建——没变不重建；别人的资产绝不顶掉">立即重建</button>', units)  # 版式轮刀一：units 唯一实心显式标 primary-btn，原 class 见 git 历史
+        self.assertNotIn('class="ghost" style="padding:2px 8px;font-size:12px">重建', assets)
+        self.assertRegex(assets, r"button\.reforge\s*\{[^}]*background:\s*(?:var\(--accent\)|#(?!fff))")
 
     def test_reforge_from_the_page_writes_ledger_and_asset(self) -> None:  # A3-2
         from lab import topics as topics_mod
@@ -801,8 +836,9 @@ class WebTests(unittest.TestCase):
         second.unlink()
         catchup(self.root, force=True)
         response = self.client.post("/topic/reforge", data={"unit": topic["topic_id"], "from": "units"})
+        # 提示条文案已换成 token：跟随重定向后在页面上看。
         location = unquote(response.headers["Location"])
-        self.assertIn("跳过 1 条", location)
+        self.assertIn("跳过 1 条", self.client.get(location).get_data(as_text=True))
 
     def test_the_button_calls_the_one_reforge_implementation(self) -> None:  # B3-1
         from lab import topics as topics_mod
@@ -812,13 +848,21 @@ class WebTests(unittest.TestCase):
             self.client.post("/topic/reforge", data={"unit": topic["topic_id"], "from": "units"})
         spy.assert_called_once()
 
-    def test_assets_and_units_stay_zero_js(self) -> None:  # B3-2
+    def test_pages_carry_only_the_external_shell_script(self) -> None:
+        """零内联 JS：页面只准挂唯一的外链壳脚本，内联代码、内联事件、伪协议一律不许。
+
+        侧栏折叠与快捷键必须有 JS（纯 CSS 做不了状态记忆），但那只准住在 `/shell.js`
+        一个文件里外链加载——模板里仍然零内联 `<script>`、零 `on*=`、零 `javascript:`。
+        """
         self._theme_with_evidence()
-        for page in ("/assets", "/units"):
-            body = self.client.get(page).get_data(as_text=True).lower()
-            self.assertNotIn("<script", body, page)
+        for page in ("/", "/assets", "/units"):
+            body = self.client.get(page).get_data(as_text=True)
+            self.assertEqual(body.count("<script"), 1, "%s 的 script 标签数不对" % page)
+            self.assertIn('<script src="/shell.js" defer></script>', body,
+                          "%s 的唯一 script 必须是外链壳脚本" % page)
             self.assertNotIn("javascript:", body, page)
-            self.assertNotIn(" onclick=", body, page)
+            for event in re.finditer(r"\son[a-z]+\s*=", body):
+                self.fail("%s 出现内联事件：%s" % (page, event.group(0)))
 
     def test_export_asset_from_the_page(self) -> None:
         add_source(self.root, "src", str(self.src), include=["projects"])
@@ -859,13 +903,14 @@ class WebTests(unittest.TestCase):
         response = self.client.post("/units/intent", data={"unit": "web-unit", "intent": "包含 A；不含 B"})
         self.assertEqual(response.status_code, 303)
         self.assertEqual(topics.resolve_topic("web-unit")["intent"], "包含 A；不含 B")
-        self.assertIn("包含 A；不含 B", self.client.get("/units").get_data(as_text=True))
+        self.assertIn("包含 A；不含 B",
+                      self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True))
 
         self.client.post("/units/intent", data={"unit": "web-unit", "intent": ""})
         self.assertIsNone(topics.resolve_topic("web-unit")["intent"])
 
     def test_an_empty_intent_is_announced_as_a_degradation(self) -> None:
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         self.assertIn("没有说明时自动归类会退化", body)
 
 
@@ -913,7 +958,8 @@ class WebTests(unittest.TestCase):
         })
         index = vault_mod.read_index(vault_mod.vault_root())
         body = self.client.get("/units").get_data(as_text=True)
-        self.assertIn("3 个分片", body)
+        self.assertIn("共 3 个", body)  # 分片数收进 ⓘ
+        self.assertNotIn("个分片", visible_text(body))
         self.assertEqual(index["shard_count"], 3)
 
     def test_observe_bake_passes_a_real_host(self) -> None:
@@ -1040,7 +1086,7 @@ class WebTests(unittest.TestCase):
     def test_the_chip_counts_themes_not_unit_cards(self) -> None:  # A-1
         self._two_units_one_theme()
         body = self.client.get("/").get_data(as_text=True)
-        line = body[body.index("整机口径"):][:160]
+        line = body[body.index("全机："):][:160]  # 页首句改词（整机口径 → 全机），取的仍是那一行
         self.assertIn("1 个协作主题", line)
         self.assertNotIn("2 个协作主题", line, "chip 还在数 units.json 的自动卡")
         # 回归证伪：同一行里工作区那一格仍数 2——收词没把机器维度一起挪走。
@@ -1059,7 +1105,7 @@ class WebTests(unittest.TestCase):
     def test_the_overview_explains_where_a_theme_gets_its_source(self) -> None:  # A-2′（Owner 拍词 #2）
         self._two_units_one_theme()
         body = self.client.get("/").get_data(as_text=True)
-        line = body[body.index("整机口径"):][:400]
+        line = body[body.index("全机："):][:400]  # 页首句改词（整机口径 → 全机）
         self.assertIn("已经采到会话", line)
         self.assertNotIn("起过名", line, "文案还在说『给工作区起名』，Owner 已判这个定义不成立")
 
@@ -1080,7 +1126,8 @@ class WebTests(unittest.TestCase):
         outsider = Path(self._tmp.name) / "outsider-ws"
         outsider.mkdir()
         self.client.post("/workspaces/add", data={"path": str(outsider), "from": "discover_page"})
-        body = self.client.get("/units").get_data(as_text=True)
+        # 候选表（可并入）在详情页；列名与表张数同源那条判据照旧。
+        body = self.client.get("/units/" + load_unit(self.root)["unit_id"]).get_data(as_text=True)
         cells = re.findall(r"<th[^>]*>([^<]*)</th>", body)
         self.assertIn("它自称属于哪个协作主题", cells)
         self.assertNotIn("它自称的协作主题", cells)
@@ -1091,25 +1138,28 @@ class WebTests(unittest.TestCase):
 
     def test_the_theme_page_lists_only_themes_a_human_made(self) -> None:  # A-1
         tree = self._two_units_one_theme()
+        # 删除口按块挂在详情页（每张卡一个）；列表页只列人建主题一行摘要。
+        detail = self.client.get("/units/" + tree["topic_id"]).get_data(as_text=True)
         body = self.client.get("/units").get_data(as_text=True)
-        cards = re.findall(r'href="[^"]*unit=([^&"]+)"[^>]*>删除这个协作主题</a>', body)
+        cards = re.findall(r'href="[^"]*unit=([^&"]+)"[^>]*>删除这个协作主题</a>', detail)
         self.assertEqual([tree["topic_id"]], cards,
                          "主题页把没人建过的自动身份记录也列成了协作主题（每张卡都该有一个删除口）")
         # 回归证伪：被摘掉的那张卡仍是一个工作区，只是不再冒充协作主题——不许把它从页面上整个抹掉。
-        self.assertIn("auto-card", body)
+        # 0.73.0 起候选表只用详情页渲染，列表页不再有卡片位置。
+        self.assertIn("auto-card", detail)
         # 它现在只出现在候选表那一格里，而那一格得说「没有协作主题」，不能再报一个名字。
         # 取段从候选表那张表的标题往后找——页首「新建一个协作主题」的下拉里也有同一个目录名，
         # 从页首取段会钉到 option 文本上，那是另一格。
-        pool = body[body.index("可并入这个协作主题的工作区"):]
+        pool = detail[detail.index("可并入这个协作主题的工作区"):]
         cell = pool[pool.index("auto-card"):pool.index("auto-card") + 600]
         self.assertIn("没有协作主题", cell, "候选表还在给自动折出来的身份记录报主题名")
 
     def test_the_auto_card_carries_no_theme_actions(self) -> None:  # A-2
-        self._two_units_one_theme()
-        body = self.client.get("/units").get_data(as_text=True)
+        tree = self._two_units_one_theme()
+        body = self.client.get("/units/" + tree["topic_id"]).get_data(as_text=True)
         # 按实例数钉，三个动作各一个：留下的那个主题必须全有（空过＝把动作一起删了），
         # 被摘的那张卡必须一个都没有（今天它有两套 ⇒ 计数 2）。
-        for anchor, label in (('class="reforge"', "重铸"),
+        for anchor, label in (('class="reforge', "重建"),  # 版式轮刀一：class 补了 primary-btn，锚随之放宽成前缀
                               (">加入这个协作主题<", "加入"),
                               (">删除这个协作主题<", "删除")):
             self.assertEqual(1, body.count(anchor),
@@ -1122,7 +1172,7 @@ class WebTests(unittest.TestCase):
         按实例取数：链接少一个＝出口没给；多一个＝自动卡那块又冒充了主题。
         """
         tree = self._two_units_one_theme()
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + tree["topic_id"]).get_data(as_text=True)
         links = re.findall(
             r'href="[^"]*unit=([^&"]+)"[^>]*>退成纯工作区（身份卡与说明都留）</a>', body)
         self.assertEqual([tree["topic_id"]], links,
@@ -1163,21 +1213,26 @@ class WebTests(unittest.TestCase):
 
         def workspaces_half() -> str:
             body = self.client.get("/").get_data(as_text=True)
-            line = body[body.index("整机口径"):]
+            line = body[body.index("全机："):]  # 页首句改词（整机口径 → 全机）
             return line[:line.index("、")]
 
         kept_workspaces = workspaces_half()
 
         denied = self.client.post("/units/retire", data={"unit": topic_id},
                                   follow_redirects=False)
-        self.assertIn("要经过确认页", unquote(denied.headers["Location"]))
+        # 提示文案换成 token：Location 只留 error/notice 键名，文字跟随重定向后取。
+        self.assertIn("error=", unquote(denied.headers["Location"]))
+        self.assertIn("要经过确认页",
+                      self.client.get(denied.headers["Location"]).get_data(as_text=True))
         self.assertEqual("human", next(item for item in state.list_units()
                                        if item["unit_id"] == topic_id).get("origin"),
                          "不带确认标记那一步就该原样退出，不许先改了再报错")
 
         done = self.client.post("/units/retire", data={"unit": topic_id, "confirm": "1"},
                                 follow_redirects=False)
-        self.assertIn("已退成纯工作区", unquote(done.headers["Location"]))
+        self.assertIn("notice=", unquote(done.headers["Location"]))
+        self.assertIn("已退成纯工作区",
+                      self.client.get(done.headers["Location"]).get_data(as_text=True))
 
         self.assertEqual("retired", next(item for item in state.list_units()
                                          if item["unit_id"] == topic_id).get("origin"),
@@ -1221,7 +1276,7 @@ class WebTests(unittest.TestCase):
     def test_the_shell_chip_counts_workspaces_and_themes_apart(self) -> None:  # B-1
         self._two_units_one_theme()
         body = self.client.get("/units").get_data(as_text=True)
-        chip = re.search(r'工作区 <b>(\d+)</b> ｜ 协作主题 <b>(\d+)</b>', body)
+        chip = re.search(r'工作区 <b>(\d+)</b>[\s\S]*?协作主题 <b>(\d+)</b>', body)  # 版式轮刀一：组头化后两数分属两枚 chip，原正则「｜」见 git 历史
         self.assertIsNotNone(chip, "外壳那条 chip 取不到数了")
         self.assertEqual("2", chip.group(1), "收词把机器维度一起挪走了：工作区仍按登记数计")
         self.assertEqual("1", chip.group(2), "外壳 chip 还在数 units.json 的自动卡")
@@ -1261,7 +1316,7 @@ class WebTests(unittest.TestCase):
             unitmatch.join_unit(unit_id, member, role=unitmatch.ROLE_EVIDENCE,
                                 authorized_by="w23-tester")
         with mock.patch("lab.timeformat.local_tz", return_value=TZ8):
-            body = self.client.get("/units").get_data(as_text=True)
+            body = self.client.get("/units/" + unit_id).get_data(as_text=True)
         marker = "w23-tester · "
         at = body.index(marker)
         self.assertEqual(body[at + len(marker):at + len(marker) + 10], "2026-11-09")
@@ -1360,9 +1415,50 @@ class WebTests(unittest.TestCase):
         add_source(other, "bsrc", str(b_home), "qoder-cn", ["projects"])
         body = self.client.get("/discover", query_string={"ws": other.as_posix()}).get_data(as_text=True)
         self.assertIn('name="ws" value="%s"' % other.as_posix(), body)
-        self.assertIn("申报到：<b>%s</b>" % other.name, body)
+        heading = re.search(r"这个区的采集面</b> —— <code>(.*?)</code>", body)
+        self.assertIsNotNone(heading, "采集面卡头没写当前区")
+        self.assertEqual(other.as_posix(), heading.group(1))
+
+    def test_discover_uses_the_collect_directory_vocabulary(self) -> None:
+        """刀八 A 类：发现页的采集目录族新词全在、旧动词与新页面退场。"""
+        other = self._second_workspace()
+        b_home = Path(self._tmp.name) / "bhome2"
+        (b_home / "cache" / "projects").mkdir(parents=True)
+        add_source(other, "bsrc", str(b_home), "qoder-cn", ["projects"])
+        # 再有第二个纳入目录（另一根目录），B 表才同时出现「采集中 + 停止采集」两态。
+        other_home = Path(self._tmp.name) / "bhome3"
+        (other_home / "sessions").mkdir(parents=True)
+        add_source(other, "bsrc2", str(other_home), "codex", ["sessions"])
+        body = self.client.get("/discover", query_string={"ws": other.as_posix()}).get_data(as_text=True)
+        # 版式轮刀三（6d）：C 表并入 B 表——「正在采集的目录」不再单独成节，改由 B 表动作格「停止采集」承载。
+        for phrase in ("这个区的采集目录", "纳入采集", "停止采集", "纳入采集的目录"):
+            self.assertIn(phrase, body, "发现页缺新词：%s" % phrase)
+        for phrase in ("申报这个根", "移除这个根", "现在申报着的根", "申报的采集根"):
+            self.assertNotIn(phrase, body, "发现页还留着旧词：%s" % phrase)
 
     # --- 默认值与术语（K7 / K8 / K20 / K10(b)）-------------------------------
+
+    def test_discover_merges_the_collect_list_into_the_table(self) -> None:
+        """版式轮刀三（6d）：C 表删除，B 表动作格给出「纳入采集 / 停止采集」双态；
+        Agent 明细收进折面（6c）；hidden `ws` 守卫仍逐表单原样。"""
+        other = self._second_workspace()
+        b_home = Path(self._tmp.name) / "bhome3"
+        (b_home / "cache" / "projects").mkdir(parents=True)
+        add_source(other, "bsrc", str(b_home), "qoder-cn", ["projects", "cache"])
+        add_source(self.root, "keep-me", str(self.src), include=["projects"])
+        body = self.client.get("/discover", query_string={"ws": other.as_posix()}).get_data(as_text=True)
+        self.assertNotIn("正在采集的目录", body, "C 表还在")
+        self.assertNotIn("现在申报着的根", body)
+        # B 表里「停止采集」是行内原地二次确认：折面展开即确认条，POST 直达、不再跳确认页
+        # （轻量动作不为一颗按钮翻页；后果清单里最重的几条流仍走确认页）。
+        self.assertNotIn("/sources/remove/confirm", body, "停止采集还在跳确认页——应改为行内确认条")
+        self.assertIn('action="/sources/remove"', body, "B 表没给出停止采集出口")
+        self.assertIn('name="name" value="bsrc"', body, "确认条没带要移除的登记名")
+        # 纳入表单的 hidden ws 仍在（逐表单守卫）。
+        self.assertIn('name="ws" value="%s"' % other.as_posix(), body)
+        # 6c：Agent 子表若渲染，必须在 details 内、summary 自述。
+        if "按 Agent 拆分" in body:
+            self.assertIn('class="muted" style="cursor:pointer">按 Agent 拆分（', body)
 
     def test_discover_defaults_to_the_workspace_in_use_not_the_first_row(self) -> None:
         """`registered_paths()[0]` is whichever folder the registry happens to lead with.
@@ -1384,8 +1480,10 @@ class WebTests(unittest.TestCase):
         self.client.get("/unit/select", query_string={"unit_id": load_unit(in_use)["unit_id"]})
         self.assertEqual(self.client.get("/healthz").get_json()["workspace"], in_use.as_posix())
         body = self.client.get("/discover").get_data(as_text=True)
-        self.assertIn("申报到：<b>%s</b>" % in_use.name, body)
-        self.assertNotIn("申报到：<b>%s</b>" % lead.name, body)
+        heading = re.search(r"这个区的采集面</b> —— <code>(.*?)</code>", body)
+        self.assertIsNotNone(heading, "采集面卡头没写当前区")
+        self.assertEqual(in_use.as_posix(), heading.group(1))
+        self.assertNotEqual(lead.as_posix(), heading.group(1))
 
     # 发现页的「并进一个主题」表单已撤（添加工作区与挂主题是两个动作、两个页面），
     # 因此这里原本有两条钉那块表形状的用例，一并作废：
@@ -1407,7 +1505,7 @@ class WebTests(unittest.TestCase):
         other = self._second_workspace()
         body = self.client.get("/discover", query_string={"ws": other.as_posix()}).get_data(as_text=True)
         self.assertNotIn("本 Unit", body)
-        self.assertIn("不挂协作主题", body)
+        self.assertIn("整台机器", body)
         # 发现页那块「并进一个主题」（含 others 表）已撤，
         # 所以这里原本断言 others 块形状的三行**不是删掉就算**——它随块搬到主题页，
         # 由 `test_the_theme_page_lists_the_outsiders_it_can_absorb` 按"每个实例"接手。
@@ -1450,14 +1548,15 @@ class WebTests(unittest.TestCase):
 
         denied = self.client.post("/vault/purge", follow_redirects=False)
         self.assertEqual(denied.status_code, 303)
-        self.assertIn("确认", unquote(denied.headers["Location"]))
+        # 提示条只剩 token，文案跟随后取。
+        self.assertIn("确认", self.client.get(denied.headers["Location"]).get_data(as_text=True))
         self.assertTrue((vault_dir / "index.json").is_file())
 
         move_page = self.client.get("/vault/move/confirm", query_string={"to": str(Path(self._tmp.name) / "newvault")})
         self.assertEqual(move_page.status_code, 200)
         self.assertIn("newvault", move_page.get_data(as_text=True))
         refused = self.client.post("/vault/move", data={"to": str(Path(self._tmp.name) / "newvault")})
-        self.assertIn("确认", unquote(refused.headers["Location"]))
+        self.assertIn("确认", self.client.get(refused.headers["Location"]).get_data(as_text=True))
         self.assertTrue((vault_dir / "index.json").is_file())
 
         remove_page = self.client.get("/sources/remove/confirm",
@@ -1527,7 +1626,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("漏采 <b>%d</b>" % expected, body)
         self.assertEqual(body.count('class="gap-row"'), expected)
         self.assertIn("厂商清单", body)
-        self.assertIn("分母不来自我们自己的产出", body)
+        self.assertIn("他们记了多少、我们采到多少，差多少算多少", body)  # 刀七 措辞换人话（数字口径一字不动），原句「分母不来自我们自己的产出」见 git 历史
 
     def test_the_navigation_has_six_entries(self) -> None:
         """7 → 6：关系图这一页下线，证据与缺口挂回原来的入口。
@@ -1681,7 +1780,9 @@ class WebTests(unittest.TestCase):
         self.assertNotIn('<option value="%s" selected>' % self.root.as_posix(), form)
         card = body.split('class="scope-bar"')[1].split("</form>")[0]
         self.assertIn(other.as_posix(), card)
-        self.assertIn("申报到：<b>%s</b>" % other.name, body)
+        heading = re.search(r"这个区的采集面</b> —— <code>(.*?)</code>", body)
+        self.assertIsNotNone(heading, "采集面卡头没写当前区")
+        self.assertEqual(other.as_posix(), heading.group(1))
 
         # 第①步面板的去向：换成表单后，写入仍跟着显示的那个区（POST 行为本身由
         # test_discover_write_follows_the_displayed_workspace 覆盖）。
@@ -1942,24 +2043,24 @@ class WebTests(unittest.TestCase):
     def test_theme_hero_bar_names_the_serving_asset_and_delivery(self) -> None:
         """M3（新增）：主题卡 hero 条——当前生效资产名/asset_id/会话数/重铸时刻/注入比/送达对账/载荷原文链接。"""
         self._serving_fixture()
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         self.assertIn("当前生效：", body)
-        self.assertIn("英雄条试跑", body)
-        self.assertIn("重铸）", body, "hero 条没有重铸时刻")
+        self.assertIn("asset-", body)  # id 与「会话数/重建时刻」收进 ⓘ（属性里）
         self.assertIn("送达对账", body)
-        self.assertIn("查看载荷原文", body)
+        self.assertIn("查看注入内容原文", body)  # 刀二 术语审，原句见 git 历史
+        self.assertNotIn("asset-", visible_text(body), "asset id 又回到可见面")
 
     def test_workspace_table_is_flat_with_delivery_badges_and_actions(self) -> None:
         """预览对齐改写：工作区表 4 列（屏 8 形状）；
         「暂停此区/恢复投递」升一级，「更多 ▾」收 摘除 hook/设为家/移出协作主题/从本机移除，
         行内无直接移出/摘除。POST 路由零新增零改名。"""
         self._serving_fixture()
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         plane = outside_details_blocks(body)
         # 平铺：4 列表头 + 一级动作在可见面
-        for head in ("成员工作区", "装载面", "投递状态", "投放"):
-            self.assertIn(head, plane)
-        self.assertIn("刷新载荷", plane)
+        for head in ("成员工作区", "注入位置", "投递状态", "投放"):
+            self.assertIn(head, plane)  # 刀二 术语审，原句见 git 历史
+        self.assertIn("刷新注入内容", plane)  # 刀二 术语审，原句见 git 历史
         self.assertIn("暂停此区", plane)
         # 「更多 ▾」是 details 的 summary——helper 把整个 details 算折叠面，但它视觉上是可见的入口；
         # 钉在响应体上（动作本体「摘除 hook」等在 details 里，由下面断言钉）。
@@ -2014,7 +2115,7 @@ class WebTests(unittest.TestCase):
         index = self.client.get("/").get_data(as_text=True)
         self.assertNotIn('name="interval"', index, "间隔输入框还留在概览")
         self.assertNotIn('name="classify_model"', index)
-        self.assertIn("设置页", index, "概览状态卡没有指去设置页")
+        self.assertIn('href="/settings"', index, "概览没有去设置页的入口")
 
     def test_overview_theme_rows_drop_the_unit_key_to_a_tip(self) -> None:
         """新增：概览主题表行撤 unit_ 码（ⓘ 里保留）。"""
@@ -2065,8 +2166,8 @@ class WebTests(unittest.TestCase):
 
         topics.create_topic("web-unit")
         self.client.post("/settings", data={"auto_form": "1"})
-        body = self.client.get("/units").get_data(as_text=True)
-        self.assertIn("未传导（自动重铸已关）", body)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
+        self.assertIn("未传导（自动重建已关）", body)  # 刀一 术语审，原句见 git 历史
 
     # --- 主题页列表化 ------------------------------
 
@@ -2076,7 +2177,7 @@ class WebTests(unittest.TestCase):
         判据必须是 outside_details（本轮 §3 新规矩）：折叠后 assertIn 全绿，
         测不出"用户要展开才看得见"。所以这里同时用正反两面——摘要在外面，改名/表格在里面。
         """
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         plane = outside_details_blocks(body)
         self.assertIn("web-unit", plane)
         self.assertIn("1 个工作区", plane)
@@ -2094,14 +2195,15 @@ class WebTests(unittest.TestCase):
 
         topics.create_topic("web-unit")
         self.client.post("/settings", data={"auto_form": "1"})   # 两个自动都关
-        plane = outside_details_blocks(self.client.get("/units").get_data(as_text=True))
-        self.assertIn("未传导（自动重铸已关）", plane)
+        plane = outside_details_blocks(
+            self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True))
+        self.assertIn("未传导（自动重建已关）", plane)  # 刀一 术语审，原句见 git 历史
         self.assertIn("未投放（自动投放已关）", plane)
         self.assertIn("没有说明时自动归类会退化。", plane)
 
     def test_the_delete_theme_link_is_inside_details(self) -> None:
         """「删除这个主题」收进详情（A 类——与机会点 3 的红色分级无关）。"""
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         self.assertIn("删除这个协作主题", body)
         self.assertNotIn("删除这个协作主题", outside_details_blocks(body))
 
@@ -2112,7 +2214,7 @@ class WebTests(unittest.TestCase):
         """
         import re
 
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         tags = re.findall(r"<details[^>]*>", body)
         self.assertGreaterEqual(len(tags), 1, "主题页没有任何 <details>——折叠没做")
         for tag in tags:
@@ -2132,7 +2234,7 @@ class WebTests(unittest.TestCase):
         """
         other = self._second_workspace()          # init_workspace 写了 groma-unit.json
         self.client.post("/workspaces/add", data={"path": str(other)})
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         self.assertIn("<details><summary>详情</summary>", body, "夹具没造出内层 details")
         plane = outside_details_blocks(body)
         self.assertIn("web-unit", plane)          # 防空转：可见面确实取到了摘要
@@ -2147,7 +2249,7 @@ class WebTests(unittest.TestCase):
         from web import app as web_app
 
         with mock.patch.object(web_app.unitmatch, "detect", return_value={"rows": []}):
-            body = self.client.get("/units").get_data(as_text=True)
+            body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         plane = outside_details_blocks(body)
         self.assertIn("web-unit", plane)
         self.assertIn("0 个工作区", plane)
@@ -2172,7 +2274,7 @@ class WebTests(unittest.TestCase):
         # 资产单例化改写，首句改新话，两条护栏原句不动。
         self.assertIn("注入跟随机器设置自动走", body)
         self.assertIn("唯一手工动作=重新投放", body)
-        self.assertIn("没变不重铸", body)
+        self.assertIn("没变不重建", body)  # 刀一 术语审，原句见 git 历史
         self.assertIn("绝不顶掉", body)
         units_body = self.client.get("/units").get_data(as_text=True)
         self.assertIn("重新投放", units_body)
@@ -2217,12 +2319,16 @@ class WebTests(unittest.TestCase):
 
         response = self.client.post("/observe/reindex", follow_redirects=False)
         self.assertEqual(response.status_code, 303)
-        location = unquote(response.headers["Location"])
-        self.assertIn("仍在进行", location)
-        self.assertIn("别重复点", location)
+        location = response.headers["Location"]
+        page = self.client.get(location).get_data(as_text=True)
+        self.assertIn("error=", unquote(location))
+        self.assertIn("仍在进行", page)
+        self.assertIn("别重复点", page)
         # 真机抓到的措辞缺陷：进行中的标记会覆盖上一次完成的回执，此时说「首次」
         # 就是在撒谎——这台机器往往已经跑过很多次。回落语必须中性。
-        self.assertNotIn("首次", location)
+        # 只截"仍在进行"那一段看——页面上别处（首启卡等）本来就有「首次」字样。
+        at = page.index("仍在进行")
+        self.assertNotIn("首次", page[max(0, at - 120):at + 120])
         self.assertEqual(json.loads(index_file.read_text(encoding="utf-8"))["generated_at"], before)
         marker = json.loads(_observe_reindex_path().read_text(encoding="utf-8"))
         self.assertIsNone(marker["finished_at"])
@@ -2231,7 +2337,8 @@ class WebTests(unittest.TestCase):
         # 超过中断窗口（5 分钟）的未收尾标记只当凭据，不当在跑。
         self._unfinished_reindex_marker(started_at="2026-11-10T00:00:00Z")
         stale = self.client.post("/observe/reindex", follow_redirects=False)
-        self.assertNotIn("仍在进行", unquote(stale.headers["Location"]))
+        self.assertNotIn("仍在进行",
+                         self.client.get(stale.headers["Location"]).get_data(as_text=True))
         self.assertNotEqual(json.loads(index_file.read_text(encoding="utf-8"))["generated_at"], before)
 
     def test_observe_page_and_reindex_share_one_running_verdict(self) -> None:
@@ -2263,16 +2370,16 @@ class WebTests(unittest.TestCase):
         body = self.client.get("/observe").get_data(as_text=True)
         self.assertNotIn("仍在进行", body)
         self.assertIn("视为中断", body)
-        self.assertNotIn("仍在进行", unquote(
-            self.client.post("/observe/reindex", follow_redirects=False).headers["Location"]))
+        allowed = self.client.post("/observe/reindex", follow_redirects=False)
+        self.assertNotIn("仍在进行", self.client.get(allowed.headers["Location"]).get_data(as_text=True))
 
         # ② 在跑侧：页面说「仍在进行」时，POST 必须真的被拒（同一条判断，两个出口）。
         # 基准取①那次放行之后的值——那一次真跑了重建，拿最初的 11:00:00 比会假红。
         self._unfinished_reindex_marker()
         self.assertIn("仍在进行", self.client.get("/observe").get_data(as_text=True))
         before_refused = json.loads(index_file.read_text(encoding="utf-8"))["generated_at"]
-        refused = unquote(self.client.post("/observe/reindex", follow_redirects=False).headers["Location"])
-        self.assertIn("仍在进行", refused)
+        refused = self.client.post("/observe/reindex", follow_redirects=False).headers["Location"]
+        self.assertIn("仍在进行", self.client.get(refused).get_data(as_text=True))
         self.assertEqual(json.loads(index_file.read_text(encoding="utf-8"))["generated_at"],
                          before_refused, "被拒的那一次不该动 vault 索引")
 
@@ -2426,10 +2533,10 @@ class WebTests(unittest.TestCase):
         visible = {
             # 「开着时…花额度…」那句随设置表单搬去了 /settings（在 settings 的可见面判据里钉）。
             "/": ["会涨到 GB 级", "建议改到别的盘"],                            # 首启卡第 1 步那句（红线 6）
-            "/settings": ["开着时，一次归类会顺带花额度重铸资产并投放到工作区"],  # I8 保留的警告句（随表单搬家）
+            "/settings": ["开着时，一次归类会顺带花额度重建资产并投放到工作区"],  # I8 保留的警告句（随表单搬家）；刀一 术语审，原句见 git 历史
             # 主题页的退化警告也进这张表（只增不减）。"未传导（自动重铸已关）"
             # 在默认夹具下不渲染（自动是开的），它由 test_the_chain_status_stays_outside_details 单独验。
-            "/units": ["没有说明时自动归类会退化。"],
+            "/units/" + self._root_unit_id(): ["没有说明时自动归类会退化。"],
         }
         for path, phrases in visible.items():
             plane = outside_details_blocks(self.client.get(path).get_data(as_text=True))
@@ -2440,7 +2547,7 @@ class WebTests(unittest.TestCase):
         catchup(self.root, force=True)
         build_asset(self.root, "护栏验收", [("src", "projects/s.jsonl")])
         plane = outside_details_blocks(self.client.get("/assets").get_data(as_text=True))
-        for phrase in ("唯一手工动作=重新投放", "没变不重铸", "绝不顶掉"):  # 首句改新话，
+        for phrase in ("唯一手工动作=重新投放", "没变不重建", "绝不顶掉"):  # 首句改新话；刀一 术语审，原句见 git 历史，
             self.assertIn(phrase, plane, "资产页护栏被折进 details 了：%s" % phrase)
 
     # --- 首启两步卡 --------------------------------------------------------------
@@ -2567,9 +2674,11 @@ class WebTests(unittest.TestCase):
         body = self.client.get("/discover").get_data(as_text=True)
         for anchor in ("添加工作区", 'class="scope-bar"', "这个区的采集面", "我的工作区"):
             self.assertIn(anchor, body)
-        self.assertLess(body.index("添加工作区"), body.index('class="scope-bar"'))
+        # 创建卡降级成「我的工作区」卡头里的一个链接（独立页 /workspaces/new），
+        # 不再自占一级；余下三级的先后关系不变，创建口仍落在列表卡里（先有列表，再补一个区）。
         self.assertLess(body.index('class="scope-bar"'), body.index("这个区的采集面"))
         self.assertLess(body.index("这个区的采集面"), body.index("我的工作区"))
+        self.assertLess(body.index("我的工作区"), body.index("添加工作区"))
 
     def test_the_workspace_list_sits_after_the_detail(self) -> None:
         """清单置底，且 5 列/移除在第一格/「0 条的原因」在最后一列都不变（A 类，W20 /6）。"""
@@ -2592,8 +2701,10 @@ class WebTests(unittest.TestCase):
         与四段顺序那条同源，但单独留一条：回归证伪"把切换卡搬回采集面之后"要能精确点名。
         """
         body = self.client.get("/discover").get_data(as_text=True)
-        self.assertLess(body.index("添加工作区"), body.index('class="scope-bar"'))
+        # 添加工作区卡已降级为列表卡头的链接（/workspaces/new）；切换卡仍在采集面之前。
         self.assertLess(body.index('class="scope-bar"'), body.index("这个区的采集面"))
+        self.assertLess(body.index("我的工作区"), body.index("添加工作区"))
+        self.assertIn('href="/workspaces/new"', body)
 
     def test_the_harness_card_is_not_a_separate_card(self) -> None:
         """「本机装着的 Harness」降级为采集面卡里的**信息块**，不再有第二个申报入口（A 类）。
@@ -2626,7 +2737,7 @@ class WebTests(unittest.TestCase):
         self.assertGreaterEqual(len(forms), 1, "零源区一个申报入口都没有（B1 复发）")
         for form in forms:
             self.assertIn('name="ws" value="%s"' % other.as_posix(), form)
-        self.assertIn("申报这个根", body)
+        self.assertIn("纳入采集", body)  # 刀八 术语审（申报→纳入采集），原句见 git 历史
 
     def test_the_discover_page_says_this_scope_not_this_theme(self) -> None:
         """计数口径写「本区 X / 共 Y」不写「本主题」（A 类，/ audit-1）。
@@ -2671,7 +2782,10 @@ class WebTests(unittest.TestCase):
         """
         body = self.client.get("/discover").get_data(as_text=True)
         self.assertIn("添加工作区", body)
-        self.assertLess(body.index("添加工作区"), body.index("我的工作区"))
+        # 结构改造授权：添加卡降级为「我的工作区」卡头的唯一入口（独立页）——
+        # 判据从"创建卡在列表之前"换成"入口就挂在列表卡头里，且只有一处"。
+        self.assertEqual(body.count("添加工作区"), body.count('href="/workspaces/new"'))
+        self.assertLess(body.index("我的工作区"), body.index("添加工作区"))
 
     def test_the_add_card_is_rendered_exactly_once(self) -> None:
         """两种状态都只渲染**一处**（§2.4 #3 的改写：字面从「并进一个主题」换成「添加工作区」，仍按实例数）。"""
@@ -2861,9 +2975,11 @@ class WebTests(unittest.TestCase):
         self.client.post("/units/join", data={"unit": boot_unit, "path": str(out1), "from": "units_page"},
                          follow_redirects=True)
 
-        cards = self._theme_cards(self.client.get("/units").get_data(as_text=True))
-        first_forms = self._join_forms(cards[boot_unit])
-        second_forms = self._join_forms(cards[second])
+        # 每个主题的 block 各自一页（/units/<unit_id>），逐页取"自己"的候选表。
+        detail_one = self.client.get("/units/" + boot_unit).get_data(as_text=True)
+        detail_two = self.client.get("/units/" + second).get_data(as_text=True)
+        first_forms = self._join_forms(detail_one)
+        second_forms = self._join_forms(detail_two)
         self.assertEqual((len(first_forms), len(second_forms)), (1, 2),
                          "主题页的【加入这个主题】不是按每个主题自己的 outsider 数出来的")
         for forms, unit_id in ((first_forms, boot_unit), (second_forms, second)):
@@ -2874,7 +2990,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual({f["path"] for f in second_forms},
                          {self.root.as_posix(), out1.as_posix()})
 
-        others = cards[second].split("可并入这个协作主题的工作区")[1].split("</table>")[0]
+        others = detail_two.split("可并入这个协作主题的工作区")[1].split("</table>")[0]
         self.assertIn("web-unit", others)                       # 主题名进主视图（K10(b)）
         self.assertIn("<details>", others)                     # 短码只在详情里
         self.assertNotIn('<td class="muted">unit_', others)    # 旧形状：主视图直接铺 id
@@ -2915,7 +3031,7 @@ class WebTests(unittest.TestCase):
         """
         body = self.client.get("/units").get_data(as_text=True)
         self.assertNotIn("并入工作区在", body)
-        self.assertIn("建好后在它的详情里可以把别的工作区并进来", body)
+        self.assertNotIn("建好后可在详情里把别的工作区并进来", body)
         self.assertNotIn("discover?ws=", body)
 
 
@@ -3015,7 +3131,8 @@ class WebTests(unittest.TestCase):
         self.assertIn("notice=", response.headers["Location"])
         from urllib.parse import unquote
 
-        self.assertIn("要被退役的主题", unquote(response.headers["Location"]),
+        self.assertIn("要被退役的主题",
+                      self.client.get(response.headers["Location"]).get_data(as_text=True),
                       "notice 没说退役了哪个主题——用户看不见这一步")
         after = len(retired.read_text(encoding="utf-8").splitlines()) if retired.is_file() else 0
         self.assertEqual(after, before + 1, "retired-units.jsonl 没记这一笔")
@@ -3108,7 +3225,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         from urllib.parse import unquote
 
-        self.assertIn("不再属于任何协作主题", unquote(response.headers["Location"]))
+        self.assertIn("不再属于任何协作主题",
+                      self.client.get(response.headers["Location"]).get_data(as_text=True))
         self.assertEqual(surface.read_manifest(other)["surfaces"], [], "manifest 还记着这个区")
         self.assertFalse(surface.payload_path(other).is_file(), "载荷文件还在")
 
@@ -3132,7 +3250,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         from urllib.parse import unquote
 
-        notice = unquote(response.headers["Location"])
+        notice = self.client.get(response.headers["Location"]).get_data(as_text=True)
         self.assertIn("还在", notice)
         self.assertIn("第二个主题", notice)
         self.assertTrue(surface.read_manifest(other)["surfaces"], "还在另一个主题里，块却被摘了")
@@ -3154,7 +3272,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         from urllib.parse import unquote
 
-        self.assertIn("本就未并入", unquote(response.headers["Location"]))
+        self.assertIn("本就未并入",
+                      self.client.get(response.headers["Location"]).get_data(as_text=True))
         self.assertTrue(surface.read_manifest(loose)["surfaces"], "没并入也把块摘了")
         self.assertTrue(surface.payload_path(loose).is_file())
 
@@ -3277,7 +3396,7 @@ class WebTests(unittest.TestCase):
 
         home, unit_id = self._theme_with_home(name="幽灵主题", folder="ghost-home")
         shutil.rmtree(home)
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + unit_id).get_data(as_text=True)
         self.assertIn("失联工作区", body)
         self.assertIn(home.as_posix(), body)
         self.assertIn("/units/delete/confirm?unit=%s" % unit_id, body)
@@ -3328,7 +3447,7 @@ class WebTests(unittest.TestCase):
         self.assertIn(home.as_posix(), body)
         self.assertIn("取消", body)
         # 入口挂在每个 block 自己的抬头，且 href 带着**本 block** 的 unit_id（不混选择）
-        page_units = self.client.get("/units").get_data(as_text=True)
+        page_units = self.client.get("/units/" + unit_id).get_data(as_text=True)
         self.assertIn("/units/delete/confirm?unit=%s" % unit_id, page_units)
         self.assertIn("删除这个协作主题", page_units)
 
@@ -3377,7 +3496,7 @@ class WebTests(unittest.TestCase):
         with mock.patch("web.app.discover", return_value=self._stub_candidates("codex")):
             body = self.client.get("/discover").get_data(as_text=True)
         cell = self._reason_cell(body, self.root.as_posix())
-        self.assertIn("申报的根里没有", cell)
+        self.assertIn("（本机装着）未纳入采集", cell)  # 因果教学句收掉，保留目录名
         self.assertIn("codex", cell)
 
     def test_the_attribution_reason_only_appears_with_evidence(self) -> None:
@@ -3412,8 +3531,8 @@ class WebTests(unittest.TestCase):
         self._digest(other, file_count=0, outside=0)
         with mock.patch("web.app.discover", return_value=self._stub_candidates("codex")):
             body = self.client.get("/discover").get_data(as_text=True)
-        self.assertIn("申报的根里没有", self._reason_cell(body, self.root.as_posix()))
-        self.assertNotIn("申报的根里没有", self._reason_cell(body, other.as_posix()))
+        self.assertIn("（本机装着）未纳入采集", self._reason_cell(body, self.root.as_posix()))
+        self.assertNotIn("（本机装着）未纳入采集", self._reason_cell(body, other.as_posix()))
 
     # --- 整页横滚：成因（长路径不断行）与处置（overflow-wrap:anywhere） --------------
 
@@ -3442,37 +3561,45 @@ class WebTests(unittest.TestCase):
         )
 
     def test_the_content_cap_allows_wide_windows(self) -> None:
-        """`main` 上限 1600，且不是靠改 padding 冒充。
+        """`main` 上限 1440（TeamGroma 宽幅对齐），且不是靠改 padding 冒充。
 
-        只钉 CSS 字面——1440/1936 的观感是人眼项，归 Owner，单测里不假装量过。
-        回归证伪：把 1600 改回 1020 ⇒ 必红。
+        只钉 CSS 字面——观感的"宽不宽"是人眼项，归 Owner，单测里不假装量过。
+        回归证伪：把 1440 改回 1020 ⇒ 必红；旧 1600 字面回流也红。
         """
         import re
 
         body = self.client.get("/").get_data(as_text=True)
         css = "\n".join(re.findall(r"<style>(.*?)</style>", body, re.S))
-        self.assertIn("max-width:1600px", css)
+        self.assertIn("max-width:1440px", css)
         self.assertNotIn("max-width:1020px", css)
+        self.assertNotIn("max-width:1600px", css, "旧 1600 上限不许回流")
         rule = re.search(r"\bmain\s*\{([^}]*)\}", css)
         self.assertIsNotNone(rule, "壳 CSS 里找不到 main 规则——这条测试的取法就失效了")
-        self.assertIn("padding:0 24px", rule.group(1), "padding 被改了：那不是这次要做的事")
+        self.assertIn("padding:28px 30px", rule.group(1), "padding 被改了：那不是这次要做的事")
 
-    def test_the_rail_breakpoint_is_still_702(self) -> None:
-        """断点仍 702、rail 仍 128/36——**不动断点**，所以这条是不变量（B 类）。
+    def test_the_rail_is_dark_and_collapsible(self) -> None:
+        """左栏是深色 216px 侧栏，且带 Chrome 式收起态（0 宽 + 透明 + 200ms 过渡）。
 
-        为什么特意钉它：设计只在"量到成因 (c)（rail 自己）"那一支才允许动断点，
-        而实测成因是 (a) ⇒ 断点一个数都不该改。这条钉的是"没人顺手把 702 挪了"。
-        **回归证伪**：把 `@media (max-width:702px)` 改成 `703px` ⇒ 本条必须红（128 那条会跟着红在"36 不在 media 里"上）。
+        为什么改写旧的"断点仍 702"：窄档 36px 图标条被**用户控制的收起**取代——
+        同一件事不该有两套机制，断点块随旧机制退役（520 表单兜底档不受影响）。
+        收起必须收在 `.rail.collapsed` 上：`width` 生效的前提是 flex-basis 用 auto
+        （`flex:0 0 216px` 会把 216 钉成基准宽，`width:0` 就再也收不动了）。
+        **回归证伪**：把 `width:216px` 改回 `flex:0 0 216px` ⇒ 收起态死 ⇒ 本条红。
         """
         css = self.client.get("/").get_data(as_text=True)
-        self.assertEqual(
-            len(re.findall(r"@media\s*\(\s*max-width\s*:\s*702px\s*\)", css)),
-            1,
-            "外壳断点 702 不止一处或已消失（没授权动断点）",
-        )
-        self.assertRegex(css, r"\.rail\s*\{[^}]*flex:\s*0 0 128px", "rail 满宽不再是 128")
-        media = css.split("max-width:702px", 1)[1]
-        self.assertRegex(media, r"\.rail\s*\{[^}]*flex:\s*0 0 36px", "36px 图标条不在 702 断点块里")
+        rail = re.search(r"\.rail\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(rail, "壳 CSS 里找不到 .rail 规则")
+        self.assertIn("width:216px", rail.group(1).replace(" ", ""), "rail 展开宽不是 216")
+        self.assertIn("flex-shrink:0", rail.group(1).replace(" ", ""), "rail 不许被压缩")
+        self.assertIn("background:var(--sidebar)", rail.group(1).replace(" ", ""), "rail 不是深色")
+        collapsed = re.search(r"\.rail\.collapsed\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(collapsed, "壳缺 .rail.collapsed 收起态")
+        self.assertIn("width:0", collapsed.group(1).replace(" ", ""))
+        self.assertIn("opacity:0", collapsed.group(1).replace(" ", ""))
+        self.assertIn("pointer-events:none", collapsed.group(1).replace(" ", ""))
+        self.assertIn("transition:width200msease-out,opacity200msease-out",
+                      css.replace(" ", ""), "收起没有 200ms 平滑过渡")
+        self.assertNotIn("max-width:702px", css, "702 图标条断点已由收起机制取代，不许回流")
 
 
     def test_the_old_theme_term_is_gone_from_rendered_pages(self) -> None:
@@ -3515,14 +3642,17 @@ class WebTests(unittest.TestCase):
         unit_id = unitmatch.unit_list()[0]["unit_id"]
         index = self.client.get("/").get_data(as_text=True)
         self.assertIn(">协作主题</a>", index)
-        self.assertIn("协作主题是行，不是开关", index)
-        self.assertIn("不挂协作主题", self.client.get("/discover").get_data(as_text=True))
+        self.assertIn("只统计协作主题的条数", index)  # 刀七 措辞换人话，原句「协作主题是行，不是开关」见 git 历史
+        self.assertIn(">协作主题</a>", self.client.get("/discover").get_data(as_text=True))
         self.assertIn("每个协作主题一段", self.client.get("/activity").get_data(as_text=True))
         self.assertIn("本协作主题的", self.client.get("/assets").get_data(as_text=True))
         units = self.client.get("/units").get_data(as_text=True)
         self.assertIn("<h1>协作主题</h1>", units)
-        self.assertIn("新建一个协作主题", units)
-        self.assertIn("删除这个协作主题", units)
+        self.assertIn("+ 新建协作主题", units)
+        # 新建表单在独立建页、删除口在详情页，两处都仍用「协作主题」这个词。
+        self.assertIn("新建一个协作主题", self.client.get("/units/new").get_data(as_text=True))
+        self.assertIn("删除这个协作主题",
+                      self.client.get("/units/" + unit_id).get_data(as_text=True))
         confirm = self.client.get(
             "/units/delete/confirm", query_string={"unit": unit_id}
         ).get_data(as_text=True)
@@ -3542,17 +3672,20 @@ class WebTests(unittest.TestCase):
 
     def test_the_create_card_comes_before_the_theme_list(self) -> None:
         """A 类（W21a-1）：新建卡在主题卡之前——先建，再在列表里管。"""
+        # 结构改造授权：新建从常驻卡降级为列表页头的链接（表单在 /units/new）——
+        # 判据换成"入口在列表表之前，且列表表就是管理主题的地方"。
         body = self.client.get("/units").get_data(as_text=True)
-        self.assertIn("新建一个协作主题", body)
-        self.assertIn("展开管理（家", body)
-        self.assertLess(body.index("新建一个协作主题"), body.index("展开管理（家"))
+        self.assertIn("+ 新建协作主题", body)
+        self.assertLess(body.index("+ 新建协作主题"), body.index("看详情"))
+        self.assertIn("新建一个协作主题", self.client.get("/units/new").get_data(as_text=True))
+        self.assertIn("展开管理（家", self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True))
 
     def test_the_create_form_uses_a_registered_workspace_select(self) -> None:
         """A 类（W21a-2）：家从自由文本换成「已登记且存在」的下拉，option 按实例数。"""
         extra = Path(self._tmp.name) / "extra"
         extra.mkdir()
         self.client.post("/workspaces/add", data={"path": str(extra), "from": "discover_page"})
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/new").get_data(as_text=True)
         form = self._create_form(body)
         self.assertTrue(form, "协作主题页没有新建表单")
         self.assertIn('name="home"', form)
@@ -3569,7 +3702,7 @@ class WebTests(unittest.TestCase):
 
     def test_the_create_form_defaults_to_the_current_home(self) -> None:
         """A 类（W21a-3）：默认项 = 当前协作主题的家，占位项不默认。"""
-        form = self._create_form(self.client.get("/units").get_data(as_text=True))
+        form = self._create_form(self.client.get("/units/new").get_data(as_text=True))
         select = re.search(r'<select[^>]*name="home"[^>]*>(.*?)</select>', form, re.S)
         self.assertIsNotNone(select, "新建表单里没有 home 下拉")
         options = re.findall(r"<option[^>]*>", select.group(1))
@@ -3584,7 +3717,7 @@ class WebTests(unittest.TestCase):
         with mock.patch("web.app.list_workspaces",
                         return_value=[{"path": other.as_posix(), "name": "other"}]), \
                 mock.patch("web.app.unitmatch.home_path", return_value=None):
-            response = self.client.get("/units")
+            response = self.client.get("/units/new")
         self.assertEqual(response.status_code, 200)
         form = self._create_form(response.get_data(as_text=True))
         select = re.search(r'<select[^>]*name="home"[^>]*>(.*?)</select>', form, re.S)
@@ -3598,7 +3731,7 @@ class WebTests(unittest.TestCase):
     def test_a_machine_without_attachable_workspaces_gets_a_pointer_not_a_form(self) -> None:
         """A 类（W21a-5）：一个可依附区都没有 ⇒ 不渲染表单，只给去发现页的裸链接。"""
         with mock.patch("web.app.list_workspaces", return_value=[]):
-            response = self.client.get("/units")
+            response = self.client.get("/units/new")
         self.assertEqual(response.status_code, 200)
         body = response.get_data(as_text=True)
         self.assertIn("本机还没有可依附的工作区", body)
@@ -3620,7 +3753,8 @@ class WebTests(unittest.TestCase):
         body = self.client.get("/units").get_data(as_text=True)
         self.assertIn("本机设置（不属于任何协作主题）", body)
         label = body.index("本机设置（不属于任何协作主题）")
-        self.assertLess(body.rindex("展开管理（"), label)
+        # 列表页的主题卡已收成一行摘要（动作是「看详情」），它仍必须在 Vault 之前。
+        self.assertLess(body.rindex("看详情"), label)
         self.assertLess(label, body.index("Vault 上下文保险库"))
 
     def test_the_page_does_not_add_a_workspace_pool_outside_themes(self) -> None:
@@ -3628,7 +3762,7 @@ class WebTests(unittest.TestCase):
         outsider = Path(self._tmp.name) / "pool-outsider"
         outsider.mkdir()
         self.client.post("/workspaces/add", data={"path": str(outsider), "from": "discover_page"})
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self._root_unit_id()).get_data(as_text=True)
         self.assertIn("加入这个协作主题", body)
         visible = outside_details_blocks(body)
         self.assertNotIn("加入这个协作主题", visible)
@@ -3644,11 +3778,11 @@ class WebTests(unittest.TestCase):
 
 
     def test_the_main_rule_declares_an_explicit_cross_size(self) -> None:
-        """A 类（W22a）：`main` 必须显式占满交叉轴，而不是只声明上限。
+        """`main` 必须显式占满交叉轴，而不是只声明上限。
 
-        W19 只钉了 `max-width`，所以"1600"是字面、不是几何：column flex 里横向 auto margin
-        会压过 stretch，实际宽度退成按内容收缩。本条钉 `width:100%` + `min-width:0`，
-        与 W19 旧测试分工：旧的守上限值，本条守"规则能产生几何保证"。
+        只钉 `max-width` 不够：column flex 里横向 auto margin 会压过 stretch，
+        实际宽度退成按内容收缩。本条钉 `width:100%` + `min-width:0`——
+        "规则能产生几何保证"，与上限字面测试分工。
         """
         css = self.client.get("/").get_data(as_text=True)
         rule = re.search(r"\bmain\s*\{([^}]*)\}", css)
@@ -3660,24 +3794,24 @@ class WebTests(unittest.TestCase):
                 decls[name.strip()] = value.strip()
         self.assertEqual(decls.get("width"), "100%", "main 没有显式 width:100%")
         self.assertEqual(decls.get("min-width"), "0", "main 没有 min-width:0")
-        self.assertEqual(decls.get("max-width"), "1600px")
-        self.assertEqual(decls.get("margin"), "24px auto 60px")
-        self.assertEqual(decls.get("padding"), "0 24px")
+        self.assertEqual(decls.get("max-width"), "1440px")
+        self.assertEqual(decls.get("margin"), "0 auto")
+        self.assertEqual(decls.get("padding"), "28px 30px 64px")
 
 
-    def test_body_links_use_the_teal_token(self) -> None:
-        """A 类（W22b）：正文链接统一走 teal token，visited/hover/focus-visible 都有定义。
+    def test_body_links_use_the_accent_token(self) -> None:
+        """A 类（W22b）：正文链接统一走主色 token（TeamGroma 清华紫），visited/hover/focus-visible 都有定义。
 
         只钉 `main` 作用域——rail/header 的链接态不在此范围；`a.primary` / `a.danger` 排除在外。
         """
         css = self.client.get("/").get_data(as_text=True)
         base = re.search(r"main a:not\(\.primary\):not\(\.danger\)\s*\{([^}]*)\}", css)
         self.assertIsNotNone(base, "没有正文链接基础规则")
-        self.assertIn("color:var(--teal)", base.group(1))
+        self.assertIn("color:var(--accent)", base.group(1))
         self.assertIn("text-decoration:underline", base.group(1))
         visited = re.search(r"main a:not\(\.primary\):not\(\.danger\):visited\s*\{([^}]*)\}", css)
         self.assertIsNotNone(visited, "没有 :visited 规则（会落到 UA 紫）")
-        self.assertIn("color:var(--teal)", visited.group(1))
+        self.assertIn("color:var(--accent)", visited.group(1))
         hover = re.search(r"main a:not\(\.primary\):not\(\.danger\):hover\s*\{([^}]*)\}", css)
         self.assertIsNotNone(hover)
         self.assertIn("filter:brightness(.9)", hover.group(1).replace(" ", ""))
@@ -3687,24 +3821,27 @@ class WebTests(unittest.TestCase):
         self.assertNotIn("nav a:visited", css)
 
     def test_templates_have_one_red_token(self) -> None:
-        """A 类（W22b）：模板里只剩一个红真值（`:root` 的 `--red`）。"""
+        """A 类（W22b）：模板里只剩一个红真值（`:root` 的 `--red`），旧红值不许回流。"""
         root = Path(__file__).resolve().parent.parent / "web" / "templates"
         texts = {p.name: p.read_text(encoding="utf-8") for p in root.glob("*.html")}
         dc = sum(text.count("#dc2626") for text in texts.values())
-        b9 = sum(text.count("#b91c1c") for text in texts.values())
+        red = sum(text.count("#b23b3b") for text in texts.values())
+        legacy = sum(text.count("#b91c1c") for text in texts.values())
         self.assertEqual(dc, 0, "#dc2626 仍有 %d 处" % dc)
-        self.assertEqual(b9, 1, "#b91c1c 应只剩 :root 一处，实有 %d" % b9)
-        self.assertIn("--red:#b91c1c", texts["base.html"])
+        self.assertEqual(red, 1, "#b23b3b 应只剩 :root 一处，实有 %d" % red)
+        self.assertEqual(legacy, 0, "旧红值 #b91c1c 仍有 %d 处" % legacy)
+        self.assertIn("--red:#b23b3b", texts["base.html"])
 
 
     def test_the_attach_workspace_hint_says_it_becomes_the_home(self) -> None:
         """A 类（W22c）：「依附工作区」旁边要说清——选中的区就是新家，可能被改名/换家。"""
-        hint = ("选中的区就是新协作主题的「家」；若它已独自属于另一个协作主题，"
-                "这次是改名/换家，不会再多出一个。")
-        body = self.client.get("/units").get_data(as_text=True)
+        hint = "选中的区就是新协作主题的「家」"
+        body = self.client.get("/units/new").get_data(as_text=True)
         self.assertIn("依附工作区", body, "没有可依附的工作区，这条测试的夹具不成立")
         self.assertEqual(body.count(hint), 1, "这句说明不是恰好一处")
         self.assertIn(hint, outside_details_blocks(body), "说明被折进详情，新建前看不见")
+        self.assertIn("改名/换家", body, "改名/换家的提醒连 ⓘ 里都丢了")
+        self.assertNotIn("改名/换家", visible_text(body), "提醒又回到可见面")
         self.assertLess(body.index("新建一个协作主题"), body.index(hint))
         self.assertLess(body.index("依附工作区"), body.index(hint))
 
@@ -3751,7 +3888,8 @@ class RelayCardTests(unittest.TestCase):
         return create_app(self.ws).test_client()
 
     def _units(self, client):
-        return client.get("/units").get_data(as_text=True)
+        # 接力卡整块随主题 block 搬进详情页。
+        return client.get("/units/" + self._unit_id()).get_data(as_text=True)
 
     def test_pending_moment_state_shows_decide_buttons(self) -> None:
         """预览对齐，时刻卡=「检测到换 harness」句式+触发判据行；
@@ -3777,7 +3915,8 @@ class RelayCardTests(unittest.TestCase):
         handoff.replay_handoffs(self.ws)
         body = self._units(self._client())
         self.assertNotIn("接力时刻：", body, "observed 不该被当成待办")
-        self.assertIn("历史棒 · 自动入账不投", body)
+        self.assertIn("历史交接", body)
+        self.assertNotIn("自动入账不投", visible_text(body), "回放口径又回到可见面")
         self.assertIn("codex → qoder", body)
 
     def test_empty_state_says_no_baton_change_yet(self) -> None:
@@ -3806,8 +3945,9 @@ class RelayCardTests(unittest.TestCase):
         self._write_digest([self._entry("qoder", "2026-11-22T02:00:00Z"),
                             self._entry("claude-code", "2026-11-22T03:00:00Z")])
         body = self._units(client)
-        self.assertIn("棒位推不出", body)
-        self.assertIn("不在表里（诚实账，不猜）", body)
+        self.assertIn("当前站推不出", body)  # 刀四 术语审（棒位→当前站），原句见 git 历史
+        self.assertIn("不在表里", body)
+        self.assertNotIn("如实显示，不猜", visible_text(body))
 
     def _unit_id(self) -> str:
         from lab import unitmatch
@@ -3841,14 +3981,15 @@ class RelayCardTests(unittest.TestCase):
         handoff.replay_handoffs(self.ws)
         body = self._units(self._client())
         self.assertIn("简报历史（1 笔）", body)
-        self.assertIn("历史棒 · 自动入账不投", body)
+        self.assertIn("历史交接", body)
+        self.assertNotIn("自动入账不投", visible_text(body), "回放口径又回到可见面")
 
     def test_role_table_is_promoted_out_of_management(self) -> None:
         """改写：角色表卡在接力卡一级，不再住在管理区 details 里。
         标题行补副句，接力卡锚改到副句后。"""
         self._write_digest([self._entry("codex", "2026-11-22T01:00:00Z")])
         body = self._units(self._client())
-        relay = body.split("同一套铸造与投放设施", 1)[1]
+        relay = body.split("一次性交接", 1)[1]  # 锚随刀四副句换直说而更新，原句见 git 历史
         self.assertIn("流水线角色表", relay, "角色表卡没升进接力卡")
         self.assertIn('action="/units/pipeline"', relay, "POST /units/pipeline 路由被动了")
         management = body.split("展开管理（家 · 改名 · 说明 · 可并入）", 1)[1]
@@ -3892,7 +4033,7 @@ class CopyTests(unittest.TestCase):
 
         client = create_app(self.ws).test_client()
         body = client.get("/evidence", query_string={"unit": self.unit_id}).get_data(as_text=True)
-        self.assertIn("未配角色表——载荷全文同投", body)
+        self.assertIn("未配角色表——注入内容全文同投", body)  # 刀五 术语审（载荷→注入内容），原句见 git 历史
 
     def test_evidence_projection_line_with_table(self) -> None:
         """配表态：一行说清按受众投影 + 未列出的 harness 收全文。"""
@@ -3903,7 +4044,7 @@ class CopyTests(unittest.TestCase):
         client.post("/units/pipeline", data={"unit": self.unit_id,
                                              "role_codex": "任务书", "role_qoder": "施工"})
         body = client.get("/evidence", query_string={"unit": self.unit_id}).get_data(as_text=True)
-        self.assertIn("本载荷按受众投影：", body)
+        self.assertIn("注入内容按受众呈现：", body)  # 刀五 术语审（投影→按受众呈现），原句见 git 历史
         self.assertIn("codex=任务书视角", body)
         self.assertIn("未列出的 harness 收全文", body)
 
@@ -4002,7 +4143,7 @@ class SessionScopeTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200, "带 unit 参数仍解析不到成员区会话")
         body = page.get_data(as_text=True)
         self.assertIn("assistant 块", body)
-        self.assertIn("落锚到资产", body, "屏4 落锚入口没有渲染")
+        self.assertIn("挂引文", body, "屏4 挂引文入口没有渲染")  # 刀五 术语审（落锚→挂引文），原句见 git 历史
         self.assertIn("跨成员区会话的 assistant 块正文", body)
         # 证据页链接本身带上了主题参数
         evidence = self._client().get("/evidence", query_string={"unit": self.unit_id}).get_data(as_text=True)
@@ -4101,15 +4242,15 @@ class InjectionSourceTests(unittest.TestCase):
         """无服役资产 → hero 空态句；「重新投放」不渲染；确认页诚实挡回。"""
         self._seed_digest()
         client = self._client()
-        body = client.get("/units").get_data(as_text=True)
-        self.assertIn("未设注入源——重铸产出服役资产后自动投放", body)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
+        self.assertIn("未设注入源——重建产出生效资产后自动投放", body)  # 刀一/刀三 术语审，原句见 git 历史
         # 改写，表尾 footnote 会出现「重新投放」一词（解释性），
         # 改钉**重投放入口**（hero 行末链接）不渲染。
         self.assertNotIn("重新投放</a>", body)
         response = client.get("/unit/inject/confirm", query_string={"unit": self.unit_id})
         self.assertEqual(response.status_code, 303)
         self.assertIn("error=", response.headers["Location"])
-        self.assertIn("还没有服役资产",
+        self.assertIn("还没有生效资产",  # 刀三 术语审，原句见 git 历史
                       client.get(response.headers["Location"]).get_data(as_text=True))
 
 
@@ -4162,7 +4303,7 @@ class RenameDisplayTests(unittest.TestCase):
 
     def test_rename_form_prefills_the_display_name(self) -> None:
         """② 预填=显示名——「用户看到的名字」就是输入框里的名字。"""
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn('value="ctx-parser"', body, "预填还是登记名（单机版采集）")
         self.assertNotIn('value="登记名单机版采集"', body)
 
@@ -4246,7 +4387,7 @@ class RelayBriefTests(unittest.TestCase):
         self._seed()
         client = self._client()
         # units 折面先取（预览页 GET 会把时刻入账，一次性检出就消失——诚实账）
-        units_body = client.get("/units").get_data(as_text=True)
+        units_body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         preview = client.get("/units/handoff/preview",
                              query_string={"path": self.ws.as_posix()}).get_data(as_text=True)
         self.assertIn("接力简报：codex → qoder · unit", preview, "标题行没落形")
@@ -4264,9 +4405,9 @@ class RelayBriefTests(unittest.TestCase):
         from lab import handoff
 
         handoff.replay_handoffs(self.ws)
-        body = self._client().get("/units").get_data(as_text=True)
+        body = self._client().get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn("<th>时刻</th><th>交接</th><th>简报</th><th>送达</th>", body)
-        self.assertIn('<span class="badge off">历史棒</span>', body)
+        self.assertIn('<span class="badge off">历史交接</span>', body)  # 刀四 术语审，原句见 git 历史
 
     def test_assets_top_moment_slot_two_states(self) -> None:
         """assets 页顶部时机位有/无两态——同一张时刻卡（同宏同句式）。"""
@@ -4364,13 +4505,13 @@ class PipelineStationTests(unittest.TestCase):
         """K6-1：三站盒（棒位徽标/已完成 ✓/未开始）+ 未配表退化=引导句无 pipe 盒。"""
         client = self._client()
         self._seed_digest()
-        body = client.get("/units").get_data(as_text=True)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn("接力：未启用——三站流水线（任务书→施工→验收）", body)
         self.assertNotIn('class="pipe ', body, "未配表也画了三站条")
         self._configure_roles(client)
-        body = client.get("/units").get_data(as_text=True)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn('class="pipe current"', body)
-        self.assertIn("棒位", body)
+        self.assertIn("当前站", body)  # 刀四 术语审，原句见 git 历史
         # 残差修复改写：站态按序——施工已完成 ⇒ 任务书也是
         # 「已完成 ✓」，三站里不再有「未开始」。
         self.assertGreaterEqual(body.count("已完成 ✓"), 2, "站态没按序：任务书站没随施工完成")
@@ -4385,7 +4526,7 @@ class PipelineStationTests(unittest.TestCase):
         self._configure_roles(client)
         # 无 pending：末两场同 harness（诚实账——零伪造）
         self._seed_digest(("codex", "qoder", "qoder"))
-        body = client.get("/units").get_data(as_text=True)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn("下一棒：", body)
         self.assertIn("将收到", body)
         self.assertIn("[设置…]", body)
@@ -4393,7 +4534,7 @@ class PipelineStationTests(unittest.TestCase):
         self.assertIn("触发：digest 检出上一会话 harness → 新会话 harness", body)
         # pending 回来：[现在就铸] 渲染
         self._seed_digest(("codex", "qoder"))
-        body = client.get("/units").get_data(as_text=True)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn("[现在就铸]", body)
 
     def test_projection_foreword_and_derivation_line(self) -> None:
@@ -4401,17 +4542,17 @@ class PipelineStationTests(unittest.TestCase):
         self._serve_with_claims()
         client = self._client()
         self._configure_roles(client)
-        body = client.get("/units").get_data(as_text=True)
-        self.assertIn("验收阶段自动换投影：验收视角载荷以「施工产出/偏差」开头", body)
-        self.assertIn("推导现读：最近会话 <b>qoder</b>", body)
-        self.assertIn("全程零推断、零额度", body)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
+        self.assertIn("验收阶段自动换用验收视角的注入内容：以「施工产出/偏差」开头", body)  # 刀五：预告句删比方换直说（H3），原句见 git 历史
+        self.assertIn("推导现读：最近会话 qoder（施工 完成）", body)  # 刀四：推导现读收进 ⓘ，纯文本进 data-tip，原句见 git 历史
+        self.assertNotIn("全程零推断、零额度", body)  # 刀四：H4 安抚性自夸随推导现读收进 ⓘ 一并退场（不搬进 ⓘ），原句见 git 历史
 
     def test_role_table_display_state_with_details_edit(self) -> None:
         """K6-4：展示态 badges + [改]/[指派…] 开 details 内嵌原 select+保存（零 JS，路由原样）。"""
         self._serve_with_claims()
         client = self._client()
         self._configure_roles(client)
-        body = client.get("/units").get_data(as_text=True)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn('<span class="badge violet">任务书</span>', body)
         self.assertIn('<span class="badge violet">施工</span>', body)
         self.assertIn("[改]", body)
@@ -4425,24 +4566,35 @@ class PipelineStationTests(unittest.TestCase):
         self._serve_with_claims()
         client = self._client()
         self._configure_roles(client)
-        body = client.get("/units").get_data(as_text=True)
-        self.assertIn('<span class="badge violet">活引用</span>', body)
+        body = client.get("/assets").get_data(as_text=True)  # 版式轮刀二：主张卡迁资产页（6a），原取 /units 见 git 历史
         self.assertIn('<span class="badge on">冻结引文</span>', body)
         self.assertIn('<span class="badge on">核对有效 ✓</span>', body)
         self.assertIn('<span class="badge on">文件未变 ✓</span>', body)
         self.assertIn("去会话详情选段引用", body)
         self.assertIn("引用材料文件…", body)
-        self.assertIn("落锚前整批核对，失败一个字节不改", body)
+        # 两句护栏字面随内容收口删除（两个入口按钮保留，见上两行）。
         # 文件已变（诚实账）
         self._serve_with_claims(drift=True)
-        body = client.get("/units").get_data(as_text=True)
-        self.assertIn('<span class="badge off">文件已变</span>', body)
-        self.assertIn("读最新版即可；重铸刷新快照", body)
+        body = client.get("/assets").get_data(as_text=True)  # 版式轮刀二：主张卡迁资产页（6a）
+        self.assertIn("读最新版即可；重建刷新快照", body)  # 刀一 术语审，原句见 git 历史
+
+    def test_claims_card_lives_on_the_assets_page_only(self) -> None:
+        """版式轮刀二（6a）：主张卡迁到资产页——接力卡所在页不再有主张表头，资产页有。"""
+        self._serve_with_claims()
+        client = self._client()
+        self._configure_roles(client)
+        units = client.get("/units").get_data(as_text=True)
+        self.assertNotIn(">主张</th>", units, "/units 页还渲染着主张表")
+        self.assertNotIn("这份资产还没有主张", units)
+        assets = client.get("/assets").get_data(as_text=True)
+        self.assertIn("这份资产的主张", assets)
+        self.assertIn(">主张</th>", assets)
+        self.assertIn(">持有位置</th>", assets)
 
     def test_claims_card_empty_state(self) -> None:
         self._seed_digest()
-        body = self._client().get("/units").get_data(as_text=True)
-        self.assertIn("这份资产还没有 claims", body)
+        body = self._client().get("/assets").get_data(as_text=True)  # 版式轮刀二：主张卡迁资产页（6a）
+        self.assertIn("这份资产还没有主张", body)  # 刀五 术语审（claims→主张），原句见 git 历史
 
 
 @unittest.skipUnless(HAVE_FLASK, "Flask is not installed in this interpreter")
@@ -4507,7 +4659,7 @@ class PayloadPreviewTests(unittest.TestCase):
         asset_file = find_asset(Path(unitmatch.home_path(self.unit_id)), asset["asset_id"])
         before = (asset_file / "asset.json").read_bytes()
         body = client.get("/assets").get_data(as_text=True)
-        self.assertIn("按受众预览载荷 ▸", body)
+        self.assertIn("按受众预览注入内容 ▸", body)  # 刀二 术语审，原句见 git 历史
         self.assertIn("① 给 codex（任务书视角）", body)
         self.assertIn("AGENTS.md · ", body)
         self.assertIn("字</span>", body)
@@ -4536,7 +4688,7 @@ class PayloadPreviewTests(unittest.TestCase):
                         "unattributed_outside": 0, "unattributed_no_cwd": 0}),
             encoding="utf-8", newline="\n")
         body = self._client().get("/assets").get_data(as_text=True)
-        self.assertNotIn("按受众预览载荷 ▸", body)
+        self.assertNotIn("按受众预览载荷 ▸", body)  # 刀二：反向残留守卫——旧字面「载荷」全站退场，改回必红
 
 
 class WorkspaceBoardTests(unittest.TestCase):
@@ -4591,35 +4743,40 @@ class WorkspaceBoardTests(unittest.TestCase):
         """K8-1：4 列表头；身份/会话事件/采集根降为成员工作区格 muted 次级行（信息不删）；
         装载面格显示通道串；footnote 在表尾。"""
         self._seed()
-        body = self._client().get("/units").get_data(as_text=True)
+        body = self._client().get("/units/" + self.unit_id).get_data(as_text=True)
         plane = outside_details_blocks(body)
-        for head in ("成员工作区", "装载面", "投递状态", "投放"):
-            self.assertIn(head, plane, "4 列表头缺 %s" % head)
+        for head in ("成员工作区", "注入位置", "投递状态", "投放"):
+            self.assertIn(head, plane, "4 列表头缺 %s" % head)  # 刀二 术语审，原句见 git 历史
         self.assertNotIn("会话 / 事件", plane, "旧 5 列表头还在")
         # 降级信息仍在（不删只降）——会话/事件数与采集根 chip 都在成员工作区格
-        self.assertIn("5 / ", body, "会话/事件降级行丢了")
-        self.assertIn("未声明采集根", body, "采集根降级 chip 丢了")
+        self.assertIn("5 会话", body, "会话/事件降级行丢了")
+        self.assertIn("未纳入采集", body, "采集目录降级 chip 丢了")  # 刀八 术语审（申报→纳入采集），原句见 git 历史
         # 装载面格：本夹具无装载面 → 显「—」（不造假）
         # K8-4 footnote
-        self.assertIn("重铸后自动投全体成员（除非某区被暂停）", body)
-        self.assertIn("唯一保留的手工动作", body)
+        self.assertIn("重建后自动投全体成员", body)  # 刀一 术语审，原句见 git 历史
+        self.assertNotIn("固定生效资产 · 写哪些区", visible_text(body), "确认卡实现细节又回到可见面")
+        self.assertIn("唯一的手工动作", body)  # 刀六：删「保留」这个设计史词（humanizer H8），原句见 git 历史
 
     def test_reforge_button_below_hero_with_hero_sentence(self) -> None:
         """K8-2/3：hero 下一行=「注入源 ≡ 服役资产」muted 句 + 立即重铸按钮；管理区摘要去「注入源」。"""
         self._seed()
-        body = self._client().get("/units").get_data(as_text=True)
-        self.assertIn("注入源 ≡ 服役资产（唯一，无需选择）", body)
-        self.assertIn("立即重铸", body)
-        self.assertLess(body.index("注入源 ≡ 服役资产"), body.index("立即重铸"),
-                        "立即重铸没在 hero 句下方")
+        body = self._client().get("/units/" + self.unit_id).get_data(as_text=True)
+        # 版式轮刀四：这句原在 hero 下另起一行、与 hero 空态句逐字重复，按「一句解释只说一遍」删掉；
+        # 空态下那句仍在 hero 里（由 test_no_serving_asset_shows_empty_state_and_no_redispatch 钉）。
+        # 这里改钉位置关系：本夹具已有生效资产 ⇒ 重复句不出现，且「立即重建」在 hero 条之下。
+        self.assertNotIn("未设注入源时，重建产出生效资产后会自动投放", body, "重复句又回来了")
+        self.assertIn("立即重建", body)  # 刀一 术语审「重铸→重建」，原句见 git 历史
+        self.assertLess(body.index('<div class="scope-bar">'), body.index("立即重建"),
+                        "立即重建没在 hero 条下方")
         self.assertIn("展开管理（家 · 改名 · 说明 · 可并入）", body)
         self.assertNotIn("展开管理（家 · 改名 · 说明 · 注入源", body)
 
     def test_relay_card_subtitle_and_empty_state(self) -> None:
         """K8-5：接力卡头副句；空态句=屏 5 形状，streak 信息降 muted 第二行不删。"""
         self._seed()
-        body = self._client().get("/units").get_data(as_text=True)
-        self.assertIn("主题资产管「地图」，接力简报管「换棒那一刻」——两个产物，同一套铸造与投放设施", body)
+        body = self._client().get("/units/" + self.unit_id).get_data(as_text=True)
+        self.assertIn("换棒那一刻的一次性交接", body)  # 刀四：副题比方句换直说（humanizer H3），原句见 git 历史
+        self.assertNotIn("主题资产是长期背景", visible_text(body))
         self.assertIn("本协作主题暂无待处理的接力时机。规则：新 harness 首会话 / 角色切换出现时，"
                       "铸对应类型的简报并只投给接棒的一侧。", body)
         # streak 信息降级不删
@@ -4632,7 +4789,7 @@ class WorkspaceBoardTests(unittest.TestCase):
         body = client.get("/unit/inject/confirm", query_string={"unit": self.unit_id,
                                                                 "path": str(self.ws)}).get_data(as_text=True)
         self.assertIn("确认注入", body)
-        self.assertIn("库存：工作区", body, "确认页缺库存 strip——context() 没接上")
+        self.assertIn('<span class="chip-head">库存</span>', body, "确认页缺库存 strip——context() 没接上")  # 版式轮刀一：组头化，原句「库存：工作区」见 git 历史
         self.assertIn("v0.", body, "确认页缺版本号——context() 没接上")
         self.assertIn("全体成员", body)
         self.assertIn('action="/unit/inject/apply"', body, "POST 路由被动了")
@@ -4687,9 +4844,24 @@ class ResidualFixTests(unittest.TestCase):
         client = self._client()
         client.post("/units/pipeline", data={"unit": self.unit_id, "role_codex": "任务书",
                                              "role_qoder": "施工"})
-        body = client.get("/units").get_data(as_text=True)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertGreaterEqual(body.count("已完成 ✓"), 2, "任务书站没随施工完成标已完成")
         self.assertIn("— · 验收", body, "下一棒站没显棒位（验收无人持棒=—）")
+
+    def test_later_station_names_its_holder_on_the_pipe_box(self) -> None:
+        """版式轮刀四：后面还没轮到的站，站盒里写明「待开始 · 交给 <负责人>」——
+        站在盒顶、负责人写在盒里，两样不被拆到两处；无人持棒仍是「未开始」（不造假）。
+        夹具：任务书=codex、验收=qoder，最近会话 codex ⇒ 当前站=施工（无人）。
+        验收（更后面那站）持棒 qoder——它显「待开始 · 交给 qoder」，证明末站也写得出人。"""
+        self._seed_digest(harnesses=("codex",))
+        client = self._client()
+        client.post("/units/pipeline", data={"unit": self.unit_id, "role_codex": "任务书",
+                                             "role_qoder": "验收"})
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
+        self.assertIn("— · 施工", body, "施工无人持棒")
+        self.assertIn("待开始 · 交给 qoder", body, "验收站的负责人没写进站盒")
+        self.assertIn("qoder · 验收", body, "验收站的持棒人没在站名前面")
+        self.assertIn("— · 施工</div>", body, "施工站有人却显了「交给」")
 
     def test_mapped_without_next_holder_shows_honest_variant(self) -> None:
         """②门控放宽：mapped 且下一站「验收」无人持棒 → health 行诚实变体
@@ -4698,12 +4870,12 @@ class ResidualFixTests(unittest.TestCase):
         client = self._client()
         client.post("/units/pipeline", data={"unit": self.unit_id, "role_codex": "任务书",
                                              "role_qoder": "施工"})
-        body = client.get("/units").get_data(as_text=True)
-        self.assertIn("下一棒：<b>验收</b>（站）· 还没人持棒", body, "诚实变体句没渲染")
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
+        self.assertIn("下一棒：<b>验收</b>（站）· 负责人未定", body, "诚实变体句没渲染")  # 刀四 术语审（还没人持棒→负责人未定），原句见 git 历史
         self.assertIn("在下面角色表给「验收」指派 harness", body)
-        self.assertIn("验收阶段自动换投影", body, "投影预告句没渲染")
-        self.assertIn("推导现读：最近会话 <b>qoder</b>", body)
-        self.assertIn("⇒ 持棒 <b>—</b>", body)
+        self.assertIn("验收阶段自动换用验收视角", body, "投影预告句没渲染")  # 刀五，原句见 git 历史
+        self.assertIn("推导现读：最近会话 qoder（施工 完成）", body)  # 刀四：推导现读收进 ⓘ，纯文本进 data-tip，原句见 git 历史
+        self.assertIn("⇒ 负责人 —", body)  # 刀四：推导现读收进 ⓘ（接力卡减负），<b> 标记随收进退场，原句见 git 历史
         self.assertNotIn("[现在就铸]", body, "无 pending 也渲染了现在就铸")
 
     def test_hook_registration_counts_as_face(self) -> None:
@@ -4717,7 +4889,7 @@ class ResidualFixTests(unittest.TestCase):
         asset = build_asset(self.ws, "残差资产", [("codex", "sessions/codex.jsonl")])
         inject_theme(self.unit_id, asset["asset_id"])
         client.post("/unit/inject/hook", data={"path": str(self.ws), "confirm": "1"})
-        body = client.get("/units").get_data(as_text=True)
+        body = client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn("qoder hook（已注册）", body, "hook 没计入装载面格")
 
 
@@ -4992,7 +5164,7 @@ class AssetLedgerTests(unittest.TestCase):
                           decided_by="human", known_keys={("codex", "sessions/b.jsonl")})
         topics_mod.reforge(self.ws, self.unit_id)
         body = self._client().get("/assets").get_data(as_text=True)
-        self.assertIn("重铸账本：共 2 笔", body, "账本摘要行没渲染")
+        self.assertIn("重建账本：共 2 笔", body, "账本摘要行没渲染")  # 刀一 术语审，原句见 git 历史
         self.assertIn("最近 5 笔 ▸", body)
         self.assertNotIn("另有", body, "历史折叠区没退役")
         self.assertNotIn("高级：从会话手工生成草稿", body)
@@ -5044,7 +5216,7 @@ class AssetLedgerTests(unittest.TestCase):
         plane = outside_details_blocks(self._client().get("/assets").get_data(as_text=True))
         self.assertIn("注入跟随机器设置自动走", plane)
         self.assertIn("唯一手工动作=重新投放", plane)
-        self.assertIn("没变不重铸", plane)
+        self.assertIn("没变不重建", plane)  # 刀一 术语审，原句见 git 历史
         self.assertIn("别人的资产绝不顶掉", plane)
 
 
@@ -5275,6 +5447,262 @@ class MigrationBaseTests(unittest.TestCase):
         slot = json.loads((self.ws / ".groma" / "assets" / "current" / "asset.json")
                           .read_text(encoding="utf-8"))
         self.assertEqual(slot["asset_id"], "asset-0001mid", "账本口径没优先于 generated_at")
+
+
+class UIContentTests(unittest.TestCase):
+    """可见面收口（A 类）：删的句子不在可见面，折的句子只留在 ⓘ/details 里。
+
+    取法＝`visible_text`（剔折叠面 + 剥标签）：ⓘ 的文案在属性里，不剥标签会把
+    "已折进 ⓘ" 误判成 "还在可见面"。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "unit"
+        self.root.mkdir()
+        init_workspace(self.root, name="ui-content", owner="tester")
+        env = mock.patch.dict(os.environ, {
+            "GROMA_STARTUP_DIR": str(Path(self._tmp.name) / "startup"),
+            "GROMA_STATE_DIR": str(Path(self._tmp.name) / "state"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        unitmatch.create_unit("ui-content", self.root)
+        member = Path(self._tmp.name) / "member"
+        member.mkdir()
+        init_workspace(member, name="member", owner="tester")
+        unitmatch.join_unit(load_unit(self.root)["unit_id"], member, role="evidence")
+        self.client = create_app(self.root).test_client()
+
+    def _page(self, path: str) -> tuple[str, str]:
+        body = self.client.get(path).get_data(as_text=True)
+        return visible_text(body), body
+
+    def test_overview_head_merges_the_two_definition_tips(self) -> None:
+        plane, body = self._page("/")
+        head = body.split("<h1>概览</h1>", 1)[1].split('class="scope-bar"', 1)[0]
+        self.assertEqual(head.count("ⓘ"), 1, "页首两个 ⓘ 没有合成一个")
+        self.assertIn("只统计协作主题的条数", head)
+        self.assertIn("全机：", plane)
+
+    def test_overview_visible_face_drops_the_formula(self) -> None:
+        plane, body = self._page("/")
+        for gone in ("已收进设置页", "磁盘转写", "我们没采的部分"):
+            self.assertNotIn(gone, plane)
+        self.assertIn("个采集目录没纳入", plane)
+        self.assertIn("看漏采的是哪些", plane)
+        self.assertNotIn("上次归类没全入账", plane, "告警 chip 又带回了叙述句")
+        self.assertNotRegex(plane, r"证据 \d+ 条 · 未分类", "链路句又把证据/未分类数念了一遍")
+
+    def test_discover_visible_face_drops_scope_and_switch_hints(self) -> None:
+        plane, body = self._page("/discover")
+        for gone in ("作用域只在这一页生效", "以下操作写进这一个区",
+                     "纳入采集的入口在下面的采集目录表里", "会被排除", "点一行查看或切换",
+                     "只登记到本机", "Groma 可以没有协作主题", "每家 Harness 一个目录"):
+            self.assertNotIn(gone, plane)
+        self.assertNotIn("本页只看一个工作区的采集面", plane)
+        self.assertIn("整台机器", body)
+        self.assertIn("添加", plane, "「添加」按钮被误删")
+        self.assertIn("作用域只在这一页生效", body)  # 折进 ⓘ，仍在响应体
+
+    def test_units_visible_face_drops_github_replay_and_raw_enum(self) -> None:
+        plane, body = self._page("/units")
+        for gone in ("不需要 GitHub", "自动入账不投", "改名/换家", "协作主题是标签",
+                     "本机还没登记的目录", "如实显示，不猜"):
+            self.assertNotIn(gone, plane)
+        self.assertNotIn("manual", plane)
+        self.assertNotIn("asset-", plane, "asset id 还在可见面")
+        self.assertNotIn("个分片", plane)
+        # 成员行的「手工」在详情页的成员表里；「依附工作区」那句在建页。
+        detail_plane, _ = self._page("/units/" + load_unit(self.root)["unit_id"])
+        self.assertIn("手工", detail_plane, "manual 没译成人话")
+        self.assertNotIn("建好后可在详情里把别的工作区并进来", plane)
+        new_plane, _ = self._page("/units/new")
+        self.assertIn("选中的区就是新协作主题的「家」", new_plane)
+        self.assertNotIn("送达历史见下方", plane, "导航口播又回到可见面")
+        self.assertNotIn("（现况", plane, "现况括号又回到可见面")
+
+    def test_assets_visible_face_drops_the_two_engineering_sentences(self) -> None:
+        plane, body = self._page("/assets")
+        for gone in ("没有正文、没有 cwd", "人给「结论句", "两条添加路径", "不再选资产"):
+            self.assertNotIn(gone, plane)
+        self.assertIn("会话键形如", body)
+        self.assertIn("去会话详情选段引用", plane)
+        for gone in ("按协作主题记账", "会话键形如", "预设窗口按",
+                     "按当前槽资产依据", "指针，不搬运正文"):
+            self.assertNotIn(gone, plane)
+
+    def test_settings_and_about_drop_the_self_describing_clauses(self) -> None:
+        plane, _ = self._page("/settings")
+        for gone in ("不再按工作区各存一份", "（归类设置下一次归类生效）", "归类链"):
+            self.assertNotIn(gone, plane)
+        plane, _ = self._page("/about")
+        for gone in ("全部现读", "也没有后台定时检查", "也不会替你上传任何东西", "这一页只讲三件事"):
+            self.assertNotIn(gone, plane)
+
+    def test_activity_head_folds_the_scope_note(self) -> None:
+        plane, body = self._page("/activity")
+        self.assertNotIn("每个协作主题一段", plane)
+        self.assertIn("每个协作主题一段", body)  # 折进 ⓘ，仍在响应体
+
+    def test_action_controls_survive_the_content_pass(self) -> None:
+        # 「立即重建」随主题 block 进详情页；「重新投放」两页都有（列表行 + hero）。
+        plane, body = self._page("/units/" + load_unit(self.root)["unit_id"])
+        self.assertIn("立即重建", plane)
+        for control in ("重新投放", "清空"):
+            self.assertIn(control, body, "动作控件被内容收口误删：%s" % control)
+
+
+# 文案台账是内部评审记录（docs/reviews/ 不进公开树）：公开快照里这组断言没有输入，
+# 应报 skip 而不是 error；内部仓照常逐条跑。
+_COPY_TRIAGE_DIR = Path(__file__).resolve().parents[1] / "docs" / "reviews" / "2026-12-11-ui-content"
+
+
+@unittest.skipUnless((_COPY_TRIAGE_DIR / "triage.json").exists(), "内部文案台账缺席（公开树不带 docs/reviews）")
+class UiCopyTriageTests(unittest.TestCase):
+    """全量清单驱动：把 triage 里 30 条 rewrite 的 absent/present 逐条翻成断言。
+
+    数据值（计数/时刻）按数字归一比较；两条 present 是真实机器的路径与主题名，
+    由 `tools/ui_copy_audit.py check` 在真页上覆盖，本类跳过（不拿夹具值冒充）。
+    """
+
+    DATA_PRESENT = {"D:/workspaces/local-lab", "acpe单机版-groma"}
+    # 这些 present 需要真实机器的资产/采集/角色表状态（夹具没有），或已被 0.72.0 收口再次移动
+    #（记账单位 / 会话键说明 / UTC 说明都折进了 ⓘ），由 check 在真页上覆盖。
+    STATE_PRESENT = {"链路健康", "送达已过期", "漏采 57", "2 个采集目录没纳入",
+                     "注入 2/2 工作区", "当前站推不出", "历史交接",
+                     "51 会话 · 70241 事件", "79 会话 · 89355 事件",
+                     "本机协作的记账单位", "会话键形如", "时间区间用 UTC", "这一页只讲三件事",
+                     "整机口径：4 个工作区、1 个协作主题。", "活动（最近 30 天）", "本页只看一个工作区的采集面",
+                     "选中的区就是新协作主题的「家」", "建好后可在详情里把别的工作区并进来", "这里的设置属于", "保存后立即生效",
+                     "当前生效：", "链路：归类 ✓ 12-11 09:07", "换棒那一刻的一次性交接",
+                     "重建后自动投全体成员", "手工"}
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "unit"
+        self.root.mkdir()
+        init_workspace(self.root, name="ui-content", owner="tester")
+        env = mock.patch.dict(os.environ, {
+            "GROMA_STARTUP_DIR": str(Path(self._tmp.name) / "startup"),
+            "GROMA_STATE_DIR": str(Path(self._tmp.name) / "state"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        unitmatch.create_unit("ui-content", self.root)
+        from lab import classify_run, state as state_mod, topics
+        topics.create_topic("ui-content")
+        runs = state_mod.state_root() / classify_run.RUNS
+        runs.parent.mkdir(parents=True, exist_ok=True)
+        runs.write_text(json.dumps({"topic": "ui-content", "state": "applied",
+                                    "at": "2026-12-11T09:07:26Z"}, ensure_ascii=False) + "\n",
+                        encoding="utf-8", newline="\n")
+        self.client = create_app(self.root).test_client()
+
+    @staticmethod
+    def _triage() -> dict:
+        path = Path(__file__).resolve().parents[1] / "docs" / "reviews" / "2026-12-11-ui-content" / "triage.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def _pages(self, pages: set[str]) -> dict[str, str]:
+        return {page: visible_text(self.client.get("/" + ("" if page == "index" else page)).get_data(as_text=True))
+                for page in pages}
+
+    def test_every_rewrite_drops_its_old_text(self) -> None:
+        triage = {uid: entry for uid, entry in self._triage().items() if entry.get("action") == "rewrite"}
+        pages = self._pages({entry["page"] for entry in triage.values()})
+        for uid, entry in triage.items():
+            for needle in entry.get("absent", []):
+                self.assertNotIn(needle, pages[entry["page"]], "%s 的旧句还在可见面：%s" % (uid, needle))
+
+    def test_every_rewrite_carries_its_new_text(self) -> None:
+        triage = {uid: entry for uid, entry in self._triage().items() if entry.get("action") == "rewrite"}
+        pages = self._pages({entry["page"] for entry in triage.values()})
+        checked = skipped = 0
+        for uid, entry in triage.items():
+            for needle in entry.get("present", []):
+                if needle in self.DATA_PRESENT or needle in self.STATE_PRESENT:
+                    skipped += 1
+                    continue
+                pattern = r"\d+".join(re.escape(part) for part in re.split(r"\d+", needle))
+                self.assertRegex(pages[entry["page"]], pattern, "%s 缺新句：%s" % (uid, needle))
+                checked += 1
+        all_present = sum(len(entry.get("present", [])) for entry in triage.values())
+        expected_skips = sum(1 for entry in triage.values() for needle in entry.get("present", [])
+                             if needle in self.DATA_PRESENT or needle in self.STATE_PRESENT)
+        self.assertEqual(checked + skipped, all_present, "有 present 既没断言也没登记跳过")
+        self.assertEqual(skipped, expected_skips,
+                         "跳过的条目与登记的数据/状态清单不一致：%d" % skipped)
+
+
+@unittest.skipUnless((_COPY_TRIAGE_DIR / "triage-0.72.0.json").exists(),
+                     "内部文案台账缺席（公开树不带 docs/reviews）")
+class UiCopyTriageV12Tests(unittest.TestCase):
+    """0.72.0 清单：23 条 rewrite 的 absent/present 逐条断言（present 不钉数据值）。"""
+
+    DATA_PRESENT = {"acpe单机版-groma"}
+    # 这些 present 需要真实机器的资产/采集状态（夹具没有），由 check 在真页上覆盖。
+    STATE_PRESENT = {"未分类 52", "链路健康", "送达已过期", "查看注入内容原文",
+                     "有比这份资产更新的证据", "重建账本", "活动（最近 30 天）", "这里的设置属于"}
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "unit"
+        self.root.mkdir()
+        init_workspace(self.root, name="ui-content", owner="tester")
+        env = mock.patch.dict(os.environ, {
+            "GROMA_STARTUP_DIR": str(Path(self._tmp.name) / "startup"),
+            "GROMA_STATE_DIR": str(Path(self._tmp.name) / "state"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        unitmatch.create_unit("ui-content", self.root)
+        from lab import classify_run, state as state_mod, topics
+        topics.create_topic("ui-content")
+        runs = state_mod.state_root() / classify_run.RUNS
+        runs.parent.mkdir(parents=True, exist_ok=True)
+        runs.write_text(json.dumps({"topic": "ui-content", "state": "applied",
+                                    "at": "2026-12-11T09:07:26Z"}, ensure_ascii=False) + "\n",
+                        encoding="utf-8", newline="\n")
+        self.client = create_app(self.root).test_client()
+
+    @staticmethod
+    def _triage() -> dict:
+        path = (Path(__file__).resolve().parents[1] / "docs" / "reviews"
+                / "2026-12-11-ui-content" / "triage-0.72.0.json")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def _pages(self, pages: set[str]) -> dict[str, str]:
+        return {page: visible_text(self.client.get("/" + ("" if page == "index" else page)).get_data(as_text=True))
+                for page in pages}
+
+    def test_every_v12_rewrite_drops_its_old_text(self) -> None:
+        triage = {uid: entry for uid, entry in self._triage().items() if entry.get("action") == "rewrite"}
+        pages = self._pages({entry["page"] for entry in triage.values()})
+        for uid, entry in triage.items():
+            for needle in entry.get("absent", []):
+                self.assertNotIn(needle, pages[entry["page"]], "%s 的旧句还在可见面：%s" % (uid, needle))
+
+    def test_every_v12_rewrite_carries_its_new_text(self) -> None:
+        triage = {uid: entry for uid, entry in self._triage().items() if entry.get("action") == "rewrite"}
+        pages = self._pages({entry["page"] for entry in triage.values()})
+        checked = skipped = 0
+        for uid, entry in triage.items():
+            for needle in entry.get("present", []):
+                if needle in self.DATA_PRESENT or needle in self.STATE_PRESENT:
+                    skipped += 1
+                    continue
+                pattern = r"\d+".join(re.escape(part) for part in re.split(r"\d+", needle))
+                self.assertRegex(pages[entry["page"]], pattern, "%s 缺新句：%s" % (uid, needle))
+                checked += 1
+        all_present = sum(len(entry.get("present", [])) for entry in triage.values())
+        expected_skips = sum(1 for entry in triage.values() for needle in entry.get("present", [])
+                             if needle in self.DATA_PRESENT or needle in self.STATE_PRESENT)
+        self.assertEqual(checked + skipped, all_present, "有 present 既没断言也没登记跳过")
+        self.assertEqual(skipped, expected_skips, "跳过的条目与登记清单不一致")
 
 
 if __name__ == "__main__":

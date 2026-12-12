@@ -15,11 +15,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import socket
 import sys
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from flask import Flask, redirect, render_template, request, Response, url_for
 
@@ -256,7 +257,7 @@ def _gap_reason(row: dict) -> str:
     if row.get("in_files") and not row.get("in_db"):
         return "磁盘有转写，厂商清单里没有这个会话（别的 Harness，或已删除）"
     if row.get("in_files") and row.get("in_db"):
-        return "两边都有，但没采到：采集根没申报，或申报了还没扫"
+        return "两边都有，但没采到：采集目录没纳入，或纳入了还没扫"
     return "对账里有这一条，两边都找不到实物 —— 需要人工看一眼"
 
 
@@ -360,8 +361,13 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             bool(os.environ.get("GROMA_STATE_DIR")) or not ephemeral_root(path)
         )
 
-    def classify_cause_sentence() -> str | None:
-        """One sentence saying WHY sessions sit unclassified (chip cause line).
+    def classify_cause_sentence() -> dict | None:
+        """Why sessions sit unclassified: {"short": chip line, "detail": full sentence}.
+
+        The chip carries only the short form; the full sentence (with counts and
+        times) rides along as its tooltip, and the gaps page is where the long
+        story lives. Rotating a long sentence onto every page's top strip pushes
+        everything else out of sight.
 
         The number alone made people ask "is it broken?" -- the answer is almost
         always one of two causes: classification never ran, or it last ran
@@ -375,13 +381,19 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
 
         runs = last_runs(50)
         success = next((row for row in reversed(runs) if row.get("state") == "applied"), None)
+        # 横条常驻的只是短句；整句成因带着会话/时间细节，放进它的 title（悬停与读屏可得），
+        # 细节面另有缺口页承载——一条告警在每页顶上一行，长句会把别的东西挤出视线。
         if success is None:
-            return "未分类 %d 条：还没有跑过一次归类" % unclassified
-        written_at = (last_run(current()) or {}).get("created_at") or ""
-        if written_at and written_at > (success.get("at") or ""):
-            return "未分类 %d 条：归类链停在 %s，其后又采到新会话——跑一次归类即可入账" % (
-                unclassified, local_text(success["at"]))
-        return "未分类 %d 条：上次归类（%s）没有全部入账" % (unclassified, local_text(success["at"]))
+            short, detail = "未分类 %d" % unclassified, "未分类 %d 条：还没有跑过一次归类" % unclassified
+        else:
+            written_at = (last_run(current()) or {}).get("created_at") or ""
+            if written_at and written_at > (success.get("at") or ""):
+                short, detail = "未分类 %d" % unclassified, "未分类 %d 条：归类链停在 %s，其后又采到新会话——跑一次归类即可入账" % (
+                    unclassified, local_text(success["at"]))
+            else:
+                short, detail = "未分类 %d" % unclassified, "未分类 %d 条：上次归类（%s）没有全部入账" % (
+                    unclassified, local_text(success["at"]))
+        return {"short": short, "detail": detail}
 
     def discover_target(mapping) -> Path | None:
         """The workspace the 发现 page is about -- for reading AND for writing.
@@ -441,6 +453,22 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             "first_run_needed": not (vault_ok and workspace_ok),
         }
 
+    # 提示文案只回放服务器自己签发的那份：URL 里的 error/notice 是 token，不是文案。
+    # 这样外人拼不出任意提示；未知或已过期的 token 一律不渲染。
+    message_book: dict[str, str] = {}
+    message_order: list[str] = []
+
+    def _mint_message(text: str) -> str:
+        token = secrets.token_urlsafe(9)
+        message_book[token] = str(text)
+        message_order.append(token)
+        while len(message_order) > 300:
+            message_book.pop(message_order.pop(0), None)
+        return token
+
+    def _resolve_message(token: str | None) -> str | None:
+        return message_book.get(token) if token else None
+
     def context(**extra: object) -> dict:
         root = current()
         unit = unitmatch.resolve_unit(current_unit())
@@ -463,43 +491,51 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             "digest": unitmatch.unit_digest_union(root),
             "settings": load_settings(root),
             "classify_cause": classify_cause_sentence(),
-            "error": request.args.get("error"),
-            "notice": request.args.get("notice"),
+            "error": _resolve_message(request.args.get("error")),
+            "notice": _resolve_message(request.args.get("notice")),
+            "prefill": {
+                "path": request.args.get("path") or "",
+                "name": request.args.get("name") or "",
+                "org_path": request.args.get("org_path") or "",
+                "home": request.args.get("home") or "",
+            },
             **first_run_view(),
         }
         data.update(extra)
         return data
 
-    def back(endpoint: str, error: str | None = None, notice: str | None = None):
+    def back(endpoint: str, error: str | None = None, notice: str | None = None,
+             query: dict[str, str] | None = None):
         target = url_for(endpoint)
+        pairs: list[tuple[str, str]] = [(key, value) for key, value in (query or {}).items() if value]
         if error:
-            target += "?error=" + quote(error)
+            pairs.append(("error", _mint_message(error)))
         if notice:
-            target += "?notice=" + quote(notice)
+            pairs.append(("notice", _mint_message(notice)))
+        if pairs:
+            target += "?" + urlencode(pairs)
         return redirect(target, code=303)
 
-    @app.get("/")
-    def index():
-        def collected_for(roots: list[str]) -> dict:
-            try:
-                records = unitmatch.digest_records_for(roots)
-            except LabError:
-                records = []
-            stamps = [r.get("created_at") for r in records if r.get("created_at")]
-            return {
-                "counts": topics.classification_counts(unitmatch.unit_files(records)),
-                "last_at": max(stamps, default=None),
-                "latest": max(records, key=lambda r: r.get("created_at") or "", default=None),
-            }
+    def collected_for(roots: list[str]) -> dict:
+        try:
+            records = unitmatch.digest_records_for(roots)
+        except LabError:
+            records = []
+        stamps = [r.get("created_at") for r in records if r.get("created_at")]
+        return {
+            "counts": topics.classification_counts(unitmatch.unit_files(records)),
+            "last_at": max(stamps, default=None),
+            "latest": max(records, key=lambda r: r.get("created_at") or "", default=None),
+        }
 
-        # 这张表的行只认「人建过的协作主题」那一个谓词（`unitmatch.themes()`），不各页再写一份过滤。
-        # 「上次写入」仍按整机口径扫所有 Unit 记录——那一行说的是这台机器最后一次写入，不是某个主题。
-        overview = []
+    def theme_overview() -> list[dict]:
+        """概览表与协作主题列表共用的一份行：只认「人建过的协作主题」那一个谓词。"""
+        rows = []
         for unit in unitmatch.themes():
             roots = unit["workspaces"]
             view = collected_for(roots)
             record = topics.topic_record(unit["unit_id"]) or {}
-            overview.append({
+            rows.append({
                 "unit_id": unit["unit_id"],
                 "name": record.get("name") or unit.get("name") or unit["unit_id"],
                 "org_path": record.get("org_path") or unit.get("org_path"),
@@ -508,6 +544,12 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                 "unclassified": view["counts"]["unclassified"],
                 "last_at": view["last_at"],
             })
+        return rows
+
+    @app.get("/")
+    def index():
+        # 「上次写入」仍按整机口径扫所有 Unit 记录——那一行说的是这台机器最后一次写入，不是某个主题。
+        overview = theme_overview()
         newest: dict | None = None
         for unit in unitmatch.unit_list():
             latest = collected_for(unit.get("workspaces") or [])["latest"]
@@ -730,11 +772,11 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         # 不新增算法；未配表=诚实说「全文同投」。
         roles = (topics.pipeline_roles(unit["unit_id"]) or {}).get("roles") or {}
         if roles:
-            projection_line = "本载荷按受众投影：" + " · ".join(
+            projection_line = "注入内容按受众呈现：" + " · ".join(
                 "%s=%s视角" % (harness, role) for harness, role in sorted(roles.items()) if role
             ) + " · 未列出的 harness 收全文"
         else:
-            projection_line = "未配角色表——载荷全文同投"
+            projection_line = "未配角色表——注入内容全文同投"
         return render_template(
             "evidence.html",
             **context(evidence_unit=unit,
@@ -814,6 +856,11 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
     def workspaces_page():
         return redirect(url_for("units_page"), code=302)  # merged into the Unit page
 
+    @app.get("/workspaces/new")
+    def workspaces_new_page():
+        """添加工作区的独立页：创建不再常驻在发现页首屏。"""
+        return render_template("add_workspace.html", **context())
+
     @app.post("/workspaces/add")
     def workspaces_add():
         """Register a folder to observe -- one axis only, no theme involved.
@@ -823,14 +870,18 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         """
         raw = (request.form.get("path") or "").strip()
         origin = request.form.get("from") or "discover_page"
+        done = "discover_page" if origin == "workspaces_new" else origin
+        if len(raw) > 260:
+            return back("workspaces_new_page" if origin == "workspaces_new" else origin, "路径太长：上限 260 个字符", query={"path": raw})
         target = Path(raw).expanduser()
         if not raw or not target.is_dir():
-            return back(origin, "目录不存在：%s" % (raw or "（空）"))
+            return back("workspaces_new_page" if origin == "workspaces_new" else origin, "没找到这个目录：%s。检查一下路径有没有拼错。" % (raw or "（空）"),
+                        query={"path": raw})
         known = any(normalise_path(item["path"]) == normalise_path(target) for item in list_workspaces())
         register_workspace(target, target.name)
         if known:
-            return back(origin, notice="它已经登记过了：%s" % target.name)
-        return back(origin,
+            return back(done, notice="它已经登记过了：%s" % target.name)
+        return back(done,
                     notice="已添加工作区：%s（只登记到本机，没挂协作主题；要挂协作主题去协作主题页）" % target.name)
 
     @app.get("/workspaces/remove")
@@ -933,8 +984,8 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             return back("units_page", str(exc))
         return back("units_page", notice="已清掉这条登记：%s（只删登记行，没碰任何文件）" % target.name)
 
-    @app.get("/units")
-    def units_page():
+    def build_blocks() -> tuple[list[dict], dict]:
+        """每个协作主题一块：列表页只看摘要，详情页取同一块。"""
         blocks = []
         themes = unitmatch.themes()
         from lab import pipeline as pipeline_mod
@@ -1037,7 +1088,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                 for st in pipeline_mod.STATIONS:
                     _st_idx = pipeline_mod.STATIONS.index(st)
                     if baton.get("mapped") and st == baton.get("next_station"):
-                        state_text = "棒位"
+                        state_text = "当前站"
                     elif baton.get("mapped") and _st_idx <= _completed_idx:
                         state_text = "已完成"
                     else:
@@ -1055,7 +1106,6 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                              "faces": (" · ".join(_faces_of(_next_harness)) or "—")
                                       if _next_harness else None,
                              "pending": bool(pending_handoff)}
-            claims_rows = _claims_rows(unit["unit_id"])
             # 简报预览折面=结构化 payload 卡（与 handoff.html 同形状），
             # 按当前窗口现算（build_brief 纯函数），GET 零写入；不重建历史时刻的窗口。
             # 预览对象=pending 区（新鲜），无则最近历史棒所在区（历史棒徽标）。
@@ -1112,7 +1162,6 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                 "latest_member": latest_member,
                 "stations": stations,
                 "next_info": next_info,
-                "claims_rows": claims_rows,
                 "faces_display": faces_display,
                 "display_name": unit_names.get(unit["unit_id"]) or unit.get("name") or unit["unit_id"],
                 "serving_asset_id": serving_asset_id,
@@ -1126,6 +1175,22 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                          if item.get("unit_id") == unit["unit_id"] and item.get("path")
                          and not Path(item["path"]).is_dir()],
             })
+        return blocks, unit_names
+
+    def home_choices() -> tuple[list[dict], str | None]:
+        """「依附工作区」下拉的候选与默认项：只列已登记、目录存在、过登记同款闸门的区。"""
+        options = [item for item in list_workspaces() if selectable_workspace(item["path"])]
+        current_home = unitmatch.home_path(current_unit())
+        default = next(
+            (item["path"] for item in options
+             if current_home and normalise_path(item["path"]) == normalise_path(current_home)),
+            None,
+        )
+        return options, default
+
+    @app.get("/units")
+    def units_page():
+        blocks, unit_names = build_blocks()
         # Vault status: implemented by the vault session (2026-11-09), not the peer.
         from lab import vault as vault_mod
         try:
@@ -1151,18 +1216,29 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             vault_status = {"error": str(exc)}
         # 新建卡改「依附工作区」下拉——只列已登记、目录存在、且通过登记同款闸门的区；
         # 默认项 = 当前协作主题的家（归一化比较），家不在选项里就落占位项，绝不默认第一个区。
-        home_options = [item for item in list_workspaces() if selectable_workspace(item["path"])]
-        current_home = unitmatch.home_path(current_unit())
-        default_home = next(
-            (item["path"] for item in home_options
-             if current_home and normalise_path(item["path"]) == normalise_path(current_home)),
-            None,
-        )
+        home_options, default_home = home_choices()
+        summaries = {row["unit_id"]: row for row in theme_overview()}
         return render_template("units.html", **context(blocks=blocks, unit_names=unit_names,
+                                                        summaries=summaries,
                                                         vault=vault_status,
                                                         dead=dead_workspaces(),
                                                         home_options=home_options,
                                                         default_home=default_home))
+
+    @app.get("/units/new")
+    def units_new_page():
+        """新建协作主题的独立页：创建不再常驻在列表首屏。"""
+        options, default = home_choices()
+        return render_template("new_theme.html", **context(home_options=options, default_home=default))
+
+    @app.get("/units/<unit_id>")
+    def unit_detail_page(unit_id: str):
+        """协作主题详情：列表页只留摘要，动作与工作区表都在这一页。"""
+        blocks, unit_names = build_blocks()
+        match = next((block for block in blocks if block["unit_id"] == unit_id), None)
+        if match is None:
+            return back("units_page", "没有这个协作主题：%s" % unit_id)
+        return render_template("unit_detail.html", **context(block=match, unit_names=unit_names))
 
     @app.get("/observe")
     def observe_page():
@@ -1281,7 +1357,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             faces = surface.surfaces_for(seen, allow_project_files=False)
             parts = []
             if surface.uses_hook(seen):
-                parts.append("hook 载荷（Qoder）")
+                parts.append("hook 注入内容（Qoder）")
             parts += ["%s（%s）" % (surface.SURFACES[name]["path"], name) for name in faces]
             if not parts:
                 parts = ["（这个工作区没有会话证据，只会写 payload 文件）"]
@@ -1294,6 +1370,34 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         served = [row.get("asset_id") for row in injection_summary(scope).values()
                   if row.get("asset_id")]
         return max(set(served), key=served.count) if served else None
+
+    def _apply_stamp_path() -> Path:
+        from lab.state import state_root
+        return state_root() / "inject_applied.json"
+
+    def _apply_stamp_read() -> dict:
+        path = _apply_stamp_path()
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _apply_fingerprint(scope: str, asset_id: str) -> str:
+        """同一份资产（含载荷 sha）+ 同一目标集 = 一次已完成的投放。"""
+        home = unitmatch.home_path(scope)
+        payload_sha = ""
+        if home:
+            payload_sha = (surface.read_manifest(Path(home)).get("payload") or {}).get("sha256") or ""
+        targets = sorted(str(item) for item in unitmatch.workspaces_for_unit(scope))
+        return hashlib.sha256(("|".join([asset_id, payload_sha] + targets)).encode("utf-8")).hexdigest()
+
+    def _apply_stamp_write(scope: str, fingerprint: str) -> None:
+        path = _apply_stamp_path()
+        data = _apply_stamp_read()
+        data[scope] = fingerprint
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8", newline="\n")
 
     def _slot_asset_id(root: Path) -> str | None:
         """单槽：当前槽 asset.json 的指纹；槽空=None（诚实挡回，不造假）。"""
@@ -1440,7 +1544,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         # 确认页不再有资产选择——源固定=服役资产；无服役资产不渲染重新投放。
         asset_id = _serving_asset_id(scope)
         if not asset_id:
-            return back("units_page", "还没有服役资产——重铸产出服役资产后自动投放")
+            return back("units_page", "还没有生效资产——重建产出生效资产后自动投放")
         # 注入源升主题级：一次选定，投给主题的**全体成员**（按区可单独暂停）。
         targets = [Path(path) for path in unitmatch.workspaces_for_unit(scope) if Path(path).is_dir()]
         if not targets:
@@ -1478,16 +1582,21 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         # 也不能交给落点目录自己的卡片——成员区自带一张卡时那是两个集合。
         # 起源在主题级：一份资产投全体成员，不再有"只投一个区"的选项。
         scope = (request.form.get("unit") or "").strip() or target_unit()
-        if not _serving_asset_id(scope):
-            return back("units_page", "还没有服役资产——重铸产出服役资产后自动投放")
+        asset_id = _serving_asset_id(scope)
+        if not asset_id:
+            return back("units_page", "还没有生效资产——重建产出生效资产后自动投放")
+        fingerprint = _apply_fingerprint(scope, asset_id)
+        if _apply_stamp_read().get(scope) == fingerprint:
+            return back("units_page", notice="已是最新：同一份资产已经投过这些区，这次没有重复写。")
         try:
             result = inject_theme(scope, decided_by="web")
         except LabError as exc:
             return back("units_page", str(exc))
+        _apply_stamp_write(scope, fingerprint)
         done = [Path(item["workspace"]).name for item in result["workspaces"]]
         return back(
             "units_page",
-            notice="已按服役资产 %s 重新投放，落到 %d 个工作区：%s"
+            notice="已按生效资产 %s 重新投放，落到 %d 个工作区：%s"
                    % (result.get("asset_id") or "？", len(done), "、".join(done)),
         )
 
@@ -1503,7 +1612,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             inject_theme(scope, decided_by="region-pause")
         except LabError as exc:
             return back("units_page", str(exc))
-        return back("units_page", notice="已按区暂停：%s（主题级源不变，其余成员继续服役；恢复请点「恢复投递」）"
+        return back("units_page", notice="已按区暂停：%s（主题级源不变，其余成员继续生效；恢复请点「恢复投递」）"
                     % Path(raw).name)
 
     @app.post("/unit/inject/resume")
@@ -1544,7 +1653,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                 if (request.form.get("confirm") or "") != "1":
                     return back("units_page", "首次注册需要确认：Groma 会写 .qoder/hooks/groma_inject.py 并注册到 .qoder/settings.local.json")
                 hooks.install(target, confirmed=True)
-                notice = "已注册 hook：%s（此后 Groma 只更新载荷，不再改动注册）" % target.name
+                notice = "已注册 hook：%s（此后 Groma 只更新注入内容，不再改动注册）" % target.name
         except LabError as exc:
             return back("units_page", str(exc))
         return back("units_page", notice=notice)
@@ -1564,14 +1673,19 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         name = (request.form.get("name") or "").strip()
         org = (request.form.get("org_path") or "").strip() or None
         raw = (request.form.get("home") or "").strip()
+        echo = {"name": name, "org_path": org or "", "home": raw}
         if not name:
-            return back("units_page", "协作主题名称不能为空")
+            return back("units_new_page", "协作主题名称不能为空", query=echo)
         if not raw:
-            return back("units_page", "请给新协作主题选一个家（本机工作区）")
+            return back("units_new_page", "请给新协作主题选一个家（本机工作区）", query=echo)
+        if len(name) > 80:
+            name = name[:80]
+        if org and len(org) > 260:
+            org = org[:260]
         try:
             record = unitmatch.create_unit(name, Path(raw).expanduser(), org)
         except (LabError, ValueError) as exc:
-            return back("units_page", str(exc))
+            return back("units_new_page", "没建成：%s" % exc, query=echo)
         focus(record["unit_id"])
         adopt_home(Path(raw).expanduser())
         return back("units_page", notice="已新建协作主题：%s（家：%s，资产与设置以后写在这里）" % (
@@ -1644,7 +1758,10 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         detected = handoff_mod.detect_handoff(workspace)
         if not detected:
             return back("units_page", "这个工作区没有待办的接力时刻。")
-        record = topics.record_handoff(detected)
+        # 预览只算不记账：写盘只发生在「现在投」真正投递的那一步。
+        record = {"at": detected.get("at"), "from_harness": detected.get("from_harness"),
+                  "to_harness": detected.get("to_harness"), "workspace": raw,
+                  "status": "preview"}
         from lab import pipeline as pipeline_mod
         baton = pipeline_mod.derive_baton(
             (topics.pipeline_roles(target_unit()) or {}).get("roles"),
@@ -1668,13 +1785,18 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             return back("units_page", "工作区不存在：%s" % raw)
         record = topics.latest_handoff(workspace.as_posix())
         if not record or record.get("status") != "pending":
+            # 预览页不再预记账：真正投递这一刻才铸这一笔（写盘只在这里）。
+            detected = handoff_mod.detect_handoff(workspace)
+            if detected:
+                record = topics.record_handoff(detected)
+        if not record or record.get("status") != "pending":
             return back("units_page", "这笔简报不在待投状态（可能已投或已忽略）。")
         brief = handoff_mod.build_brief(workspace, target_unit())
         result = handoff_mod.deliver_handoff(workspace, record,
                                              handoff_mod.render_brief(brief),
                                              decided_by="web")
         faces = "、".join(sorted({item["face"] for item in result.get("faces") or []}))
-        return back("units_page", notice="接力简报已投给接棒方 %s（装载面：%s）。"
+        return back("units_page", notice="接力简报已投给接棒方 %s（注入位置：%s）。"
                     % (record.get("to_harness") or "？", faces or "（无）"))
 
     @app.post("/units/handoff/ignore")
@@ -1760,11 +1882,11 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         rest = [row for row in list_memberships() if row.get("binding_id") == binding]
         if not rest:
             uninject(target)
-            return back("units_page", notice="已解除：%s；它不再属于任何协作主题，注入载荷已摘除" % target.name)
+            return back("units_page", notice="已解除：%s；它不再属于任何协作主题，注入内容已摘除" % target.name)
         names = {item["unit_id"]: (item.get("name") or item["unit_id"]) for item in unitmatch.unit_list()}
         holders = "、".join(names.get(row["unit_id"], row["unit_id"]) for row in rest)
         return back("units_page", notice=(
-            "已解除：%s；它还在 %s 里，载荷仍来自旧协作主题，要换去协作主题页刷新" % (target.name, holders)))
+            "已解除：%s；它还在 %s 里，注入内容仍来自旧协作主题，要换去协作主题页刷新" % (target.name, holders)))
 
     @app.get("/units/delete/confirm")
     def unit_delete_confirm():
@@ -1939,6 +2061,8 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                 "handoff": block_handoff,
                 "payload_boxes": payload_boxes,
                 "payload_overflow": payload_overflow,
+                # 主张（claims）卡从 /units 迁到这里：取数点与接力卡同一处，行形不变。
+                "claims_rows": _claims_rows(unit_id),
                 # 重铸账本摘要（唯一权威=topic_reforges.jsonl，历史代文件退役）。
                 "reforges": topics.reforge_history(unit_id),
                 "sessions": sorted(block_files, key=lambda item: item.get("last_ts") or "", reverse=True),
@@ -1995,16 +2119,16 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         served_keys = {(str(item[0]), str(item[1])) for item in (served or {}).get("selection") or []}
         active_keys = set(topics.asset_selection(record["topic_id"]))
         if served is not None and served_keys == active_keys:
-            return back(landing, notice="证据集与上次重铸一致，没有新建（护栏：没变不重铸）")
+            return back(landing, notice="证据集与上次重建一致，没有新建（护栏：没变不重建）")
         try:
             built = topics.reforge(Path(home), record["topic_id"])
         except (LabError, ValueError) as exc:
             return back(landing, str(exc))
         skipped = int(built.get("skipped_stale") or 0)
         if built.get("asset_id") is None:
-            return back(landing, notice="重铸没有新建：%s（跳过 %d 条）" % (
+            return back(landing, notice="重建没有新建：%s（跳过 %d 条）" % (
                 built.get("reason") or "没有可用的证据", skipped))
-        return back(landing, notice="已重铸《%s》，依据 %d 个会话%s" % (
+        return back(landing, notice="已重建《%s》，依据 %d 个会话%s" % (
             built["title"], built["sessions"],
             "（跳过 %d 条已不在采集范围）" % skipped if skipped else ""))
 
@@ -2046,11 +2170,11 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         try:
             slot_id = _slot_asset_id(root)
             if slot_id is None:
-                return back("assets_page", "这个协作主题还没有资产——先重铸")
+                return back("assets_page", "这个协作主题还没有资产——先重建")
             result = attach_claims(root, slot_id, [claim])
         except LabError as exc:
             return back("assets_page", str(exc))
-        return back("assets_page", notice="已为《%s》落锚 1 条（共 %d 条）；整条拒绝的核对在「验证状态」里。"
+        return back("assets_page", notice="已为《%s》挂引文 1 条（共 %d 条）；整条拒绝的核对在「验证状态」里。"
                     % (slot_id, result["claims"]))
 
     @app.post("/assets/verify")
@@ -2061,7 +2185,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         try:
             slot_id = _slot_asset_id(root)
             if slot_id is None:
-                return back("assets_page", "这个协作主题还没有资产——先重铸")
+                return back("assets_page", "这个协作主题还没有资产——先重建")
             result = verify_claims(root, slot_id)
         except LabError as exc:
             return back("assets_page", str(exc))
@@ -2140,7 +2264,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
                 saved.get("classify_signature") or "（默认）",
             ))
         if "auto_form" in request.form:
-            parts.append("自动化已%s：自动重铸资产 %s · 自动投放工作区 %s" % (
+            parts.append("自动化已%s：自动重建资产 %s · 自动投放工作区 %s" % (
                 "打开" if (saved.get("auto_reforge") or saved.get("auto_inject")) else "关闭",
                 "开" if saved.get("auto_reforge") else "关",
                 "开" if saved.get("auto_inject") else "关",
@@ -2208,13 +2332,13 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         return render_template(
             "confirm.html",
             **context(
-                title="确认移除这个采集根",
-                lines=[("采集根", name),
+                title="确认停止采集这个目录",
+                lines=[("采集目录", name),
                        ("所在工作区", (target.name if target is not None else "（未登记）")),
                        ("工作区路径", ws or (target.as_posix() if target is not None else ""))],
                 warning="",
-                reassurance="只删这一条申报，不会删除任何会话文件、不会删除已采到的摘要；"
-                            "重新申报就又能扫到原来的东西。",
+                reassurance="只是不再采集这个目录：不会删除任何会话文件、不会删除已采到的摘要；"
+                            "重新纳入采集就又能扫到原来的东西。",
                 action=url_for("sources_remove"),
                 fields={"name": name, "ws": ws},
                 confirm_label="确认移除",
@@ -2313,7 +2437,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             add_source(target, name, path, harness, [include] if include else [])
         except LabError as exc:
             return back("discover_page", str(exc))
-        return back("discover_page", notice="已申报 %s 到 %s（%s）。下一次采集就会扫它。" % (
+        return back("discover_page", notice="已纳入采集：%s 到 %s（%s）。下一次采集就会扫它。" % (
             name or "（未命名）", target.name, target.as_posix()))
 
     @app.post("/sources/remove")
@@ -2326,7 +2450,7 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             remove_source(target, name)
         except LabError as exc:
             return back("discover_page", str(exc))
-        return back("discover_page", notice="已移除申报 %s（%s）。会话文件一个都没动，已采到的摘要也还在。" % (
+        return back("discover_page", notice="已停止采集 %s（%s）。会话文件一个都没动，已采到的摘要也还在。" % (
             name, target.name))
 
     @app.get("/about")
@@ -2384,10 +2508,11 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
         status = update.load() or {}
         url = status.get("release_url")
         if not isinstance(url, str) or not url:
-            return redirect(url_for("about_page",
-                                    error="还没有可打开的发布页：先点「检查更新」"), code=303)
+            return redirect(url_for("about_page") + "?error=" +
+                            _mint_message("还没有可打开的发布页：先点「检查更新」"), code=303)
         webbrowser.open(url)
-        return redirect(url_for("about_page", notice="已在系统浏览器打开：%s" % url), code=303)
+        return redirect(url_for("about_page") + "?notice=" +
+                        _mint_message("已在系统浏览器打开：%s" % url), code=303)
 
     @app.get("/favicon.ico")
     def favicon():
@@ -2400,8 +2525,28 @@ def create_app(unit_root: Path, on_switch=None) -> Flask:
             return Response("品牌图标未接入", status=404, mimetype="text/plain; charset=utf-8")
         return Response(blob, mimetype="image/vnd.microsoft.icon")
 
+    @app.get("/shell.js")
+    def shell_js():
+        """壳脚本：侧栏收起、快捷键与状态记忆的唯一外链 JS。文件丢了 404，不伪造空响应。"""
+        path = Path(__file__).resolve().parent / "static" / "shell.js"
+        try:
+            blob = path.read_bytes()
+        except (FileNotFoundError, OSError):
+            return Response("壳脚本未接入", status=404, mimetype="text/plain; charset=utf-8")
+        return Response(blob, mimetype="text/javascript")
+
     @app.get("/healthz")
     def healthz():
         return {"ok": True, "version": __version__, "paused": is_paused(current()), "workspace": current().as_posix()}
+
+    @app.errorhandler(500)
+    def internal_error(exc):
+        """500 也给壳与下一步：不留 Flask 默认页，也不把堆栈带上屏。"""
+        try:
+            return render_template("error500.html", app_version=__version__, registered=[], themes=[],
+                                   report=None, paused=False, classify_cause=None,
+                                   error=None, notice=None, prefill={}), 500
+        except Exception:
+            return "出错了", 500
 
     return app

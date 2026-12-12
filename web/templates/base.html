@@ -1,4 +1,4 @@
-<!doctype html>
+{% from "_ui.html" import brandmark %}<!doctype html>
 <html lang="zh">
 <head>
 <meta charset="utf-8">
@@ -6,88 +6,209 @@
 <link rel="icon" href="{{ url_for('favicon') }}">
 <title>Groma · 本机</title>
 <style>
-  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --teal:#0f766e; --amber:#b45309; --red:#b91c1c; }
+  /* 设计 token（TeamGroma V12 暖白体系同源）。间距 4/8/12/16/24/40、字号 12/13/14/16/22、圆角 6/10/14——
+     模板里写版式时用这些变量，不再手写 px 随手值；改观感只改这里。
+     色板：暖象牙白画布、纯白卡片、清华紫 #660874 是唯一强主色（实心按钮/激活态/主焦点），
+     语义色严格分离——绿=成功在线、琥珀=预警待处理、红=错误危险、青=通信协作、浅紫=中性提示；
+     --teal 从旧主色退役为语义青（接力/通信类组件继续用它），--sidebar 是深色侧栏与深色等宽块共用底。 */
+  :root { --bg:#faf9f7; --card:#ffffff; --subtle:#f5f3ef;
+          --sidebar:#1e1b2e;
+          --ink:#1a1a2e; --muted:#6b7280; --faint:#9ca3af;
+          --line:#e8e5e0; --line-strong:#d9d3df;
+          --accent:#660874; --accent-dark:#4f065a; --accent-soft:#f3e8f6; --accent-tint:#faf6fc; --accent-line:#dec7e4;
+          --gold:#c5963a; --focus-ring:#c9a7d4;
+          --teal:#0d9488; --teal-soft:#edf9f6; --teal-line:#c7e8e0;
+          --green:#059669; --green-soft:#ecfdf5; --green-line:#c8ebd9;
+          --amber:#b56a09; --amber-soft:#fffbeb; --amber-line:#f0dfbd;
+          --red:#b23b3b; --red-soft:#fff1f1; --red-line:#f2cccc;
+          --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+          --shadow-sm:0 1px 3px rgba(26,26,46,.06),0 1px 2px rgba(26,26,46,.03);
+          --shadow-md:0 10px 30px -12px rgba(30,27,46,.10),0 2px 6px rgba(30,27,46,.04);
+          --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:40px;
+          --fs-1:12px; --fs-2:13px; --fs-3:14px; --fs-4:16px; --fs-5:22px;
+          --radius-1:6px; --radius-2:10px; --radius-3:14px; }
+  /* overflow-x 兜底：内核里的表格与没有可断点的长串（路径、sha、会话键）在 375 宽下必然比视口宽，
+     这里兜住「横向整页拖动」这一种最糟的体验。量法（真浏览器）：documentElement.scrollWidth 与 clientWidth 的差。
+     必须是 clip 不能是 hidden：hidden 会把 html/body 变成滚动容器，.rail 与 header 的 position:sticky 从此永不生效
+     （2026-12-01 实测：滚到 900px 时两者 getBoundingClientRect().top 都是 -900；改成 clip 后回到 0，375 档横向溢出仍为 0）。 */
+  html, body { overflow-x: clip; }
   * { box-sizing: border-box; }
-  body { margin:0; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; color:var(--ink); background:#f8fafc; }
-  header { background:#fff; border-bottom:1px solid var(--line); padding:14px 24px; display:flex; gap:24px; align-items:center; flex-wrap:wrap; position:sticky; top:0; z-index:5; }
-  header .brand { font-weight:800; font-size:18px; }
-  header .unit { color:var(--muted); font-size:13px; }
-  nav a { margin-right:6px; color:var(--muted); text-decoration:none; font-size:14px; padding:5px 11px; border-radius:8px; }
-  nav a:hover { color:var(--teal); }
-  nav a.active { background:var(--teal); color:#fff; font-weight:600; }
-  /* align-items 必须是 flex-start：flex 子项默认 stretch 会把左栏拉成整页高，sticky 就永不生效。 */
-  .shell { display:flex; align-items:flex-start; min-height:100vh; }
-  .rail { flex:0 0 128px; min-width:128px; box-sizing:border-box; background:#fff; border-right:1px solid var(--line); padding:14px 12px; display:flex; flex-direction:column; gap:14px; position:sticky; top:0; height:100vh; overflow-y:auto; }
-  .rail nav { display:flex; flex-direction:column; gap:2px; }
-  .rail nav a { margin-right:0; }
-  .content { flex:1; min-width:0; display:flex; flex-direction:column; }
-  /* 窄档收成图标条：文字留在 DOM 里只做视觉裁切，读屏与 title 拿到的仍是全名。 */
-  @media (max-width:702px) {
-    .rail { flex:0 0 36px; min-width:36px; padding:12px 11px; }
-    .rail nav a { width:14px; padding:5px 0; white-space:nowrap; overflow:hidden; }
+  /* 宽表在窄档自己滚，撑不破页面；桌上仍是一整张表宽，列不会被挤成一字一行。 */
+  @media (max-width:520px) {
+    table { display: block; overflow-x: auto; }
   }
-  .strip { display:flex; flex-wrap:wrap; gap:7px; margin:14px 0 6px; font-size:13px; }
-  .chip { background:#fff; border:1px solid var(--line); border-radius:8px; padding:3px 9px; color:var(--muted); }
+  @media (max-width:520px) {
+    /* 375 档：输入框一律收满一行，并把模板里写死的 min-width（300/320/240px…）压回 0——
+       否则固有最小宽度会把这行撑出外框（量到过 right=399）。 */
+    /* !important 只在这里出现：行内 style 的 min-width 优先级高于任何选择器，不给它压不过去。 */
+    input:not([type=checkbox]):not([type=radio]), select { width:100% !important; min-width:0 !important; }
+    .chip { white-space:nowrap; }
+  }
+  body { margin:0; font-family:"Inter","PingFang SC","Noto Sans CJK SC","Microsoft YaHei",system-ui,-apple-system,sans-serif; color:var(--ink); background:var(--bg); font-size:14px; line-height:1.6; }
+  /* 主焦点环：键盘可达性统一走柔和紫描边（规范 2.5px --focus-ring）。 */
+  a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline:2.5px solid var(--focus-ring); outline-offset:2px; }
+  /* 顶栏固定 58px：最左 PanelLeft 开关 + 收起时补出的紧凑品牌槽 + 版本。
+     高度定死不 wrap——内容只有控件一行，wrap 反而会让高度抖动。 */
+  header { background:var(--card); border-bottom:1px solid var(--line); height:58px; padding:0 30px; display:flex; gap:10px; align-items:center; position:sticky; top:0; z-index:20; }
+  header .unit { color:var(--muted); font-size:13px; }
+  .topbar-left { display:flex; align-items:center; gap:10px; min-width:0; }
+  .topbar-toggle { width:32px; height:32px; border-radius:var(--radius-1); border:1px solid transparent; background:transparent; cursor:pointer; display:grid; place-items:center; color:var(--muted); flex:none; transition:all 150ms ease; }
+  .topbar-toggle:hover { background:var(--bg); border-color:var(--line); color:var(--ink); }
+  .topbar-toggle.active { background:var(--accent-tint); border-color:var(--accent-line); color:var(--accent); }
+  .topbar-brand-slot { display:none; align-items:center; padding-right:10px; border-right:1px solid var(--line); }
+  .topbar-brand-slot.visible { display:inline-flex; }
+  /* 深色侧栏内的导航链接配色（亮字暗底），与正文区的 nav a 无关。 */
+  .rail nav a { margin-right:0; color:#bfb5cf; text-decoration:none; font-size:14px; padding:5px 11px; border-radius:var(--radius-1); }
+  .rail nav a:hover { background:rgba(255,255,255,.08); color:#fff; }
+  .rail nav a.active { background:var(--accent); color:#fff; font-weight:600; }
+  .rail-head { display:flex; align-items:center; justify-content:space-between; padding:0 6px 20px; }
+  /* 品牌标（BrandMark 规范）：GR 方形徽章 + 字标 + 1 颗 6px 静态金点——
+     金点全站仅品牌标旁一颗；徽章 inv 态只住深色侧栏。 */
+  .brand { display:inline-flex; align-items:center; gap:10px; user-select:none; }
+  .brand-icon { width:28px; height:28px; border-radius:9px; display:grid; place-items:center; font-weight:700; font-size:11px; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line); }
+  .brand-icon.inv { background:rgba(255,255,255,.12); color:#fff; border-color:rgba(255,255,255,.16); }
+  .brand-word { font-weight:700; letter-spacing:-0.03em; font-size:16px; color:var(--ink); text-decoration:none; }
+  .brand.inv .brand-word { color:#fff; }
+  .brand-dot { width:6px; height:6px; border-radius:999px; background:var(--gold); display:inline-block; }
+  .icon-btn { width:30px; height:30px; border-radius:var(--radius-1); border:1px solid transparent; background:transparent; cursor:pointer; display:grid; place-items:center; color:#aba0be; flex:none; transition:all 150ms ease; }
+  .icon-btn:hover { background:rgba(255,255,255,.1); color:#fff; }
+  /* align-items 必须是 flex-start：flex 子项默认 stretch 会把左栏拉成整页高，sticky 就永不生效。
+     深色侧栏 Chrome 式收起：宽度与透明度 200ms 过渡，收起后 0 宽彻底让位。
+     展开宽必须写成 width 而不是 flex-basis：`flex:0 0 216px` 把 216 钉成基准，
+     `.collapsed` 的 width:0 就再也收不动了；inner 固定 216 宽，收起时只裁切不回流。 */
+  .shell { display:flex; align-items:flex-start; min-height:100vh; }
+  .rail { width:216px; flex-shrink:0; box-sizing:border-box; background:var(--sidebar); color:#c8bfd6; position:sticky; top:0; height:100vh; overflow:hidden; transition:width 200ms ease-out, opacity 200ms ease-out; }
+  .rail.collapsed { width:0; opacity:0; pointer-events:none; }
+  .rail-inner { width:216px; height:100%; display:flex; flex-direction:column; gap:14px; padding:20px 12px; overflow-y:auto; }
+  .rail nav { display:flex; flex-direction:column; gap:2px; }
+  .content { flex:1; min-width:0; display:flex; flex-direction:column; }
+    .strip { display:flex; flex-wrap:wrap; gap:var(--sp-2); margin:var(--sp-3) 0 var(--sp-2); font-size:var(--fs-2); align-items:center; }
+  /* chip 组头化（WEB-DESIGN §3.5）：每组一枚组头，组内 chip 不再逐枚重复「库存：/告警：」前缀。 */
+  .chip-group { display:flex; flex-wrap:wrap; gap:var(--sp-1); align-items:center; }
+  .chip-head { color:var(--muted); font-weight:600; font-size:var(--fs-1); padding:0 var(--sp-1); }
+  /* 卡头（WEB-DESIGN §3.1）：16px/700 标题 + ≤1 行 13px 副题 + 右侧主动作槽。 */
+  /* 主张卡（版式轮刀二：从接力卡迁到资产页）：块内与「按受众预览」同形。 */
+  .claims-card { margin-top:var(--sp-3); border:1px solid var(--line); border-radius:var(--radius-2); padding:var(--sp-3) var(--sp-3); }
+  .claims-actions { display:flex; gap:var(--sp-2); align-items:center; margin-top:var(--sp-2); flex-wrap:wrap; }
+  .card-head { display:flex; gap:var(--sp-3); align-items:flex-start; justify-content:space-between; flex-wrap:wrap; margin-bottom:var(--sp-2); }
+  .card-title { font-size:var(--fs-4); font-weight:700; }
+  .card-sub { margin-top:2px; }
+  .card-actions { display:flex; gap:var(--sp-2); align-items:center; }
+  .chip { background:var(--card); border:1px solid var(--line); border-radius:var(--radius-2); padding:3px 9px; color:var(--muted); }
   .chip b { color:var(--ink); }
-  .chip.warn { border-color:#fde68a; background:#fffbeb; color:#78350f; }
-  .chip.bad { border-color:#fecaca; background:#fef2f2; color:#7f1d1d; }
-  main { width:100%; min-width:0; max-width:1600px; margin:24px auto 60px; padding:0 24px; }
-  h1 { font-size:22px; margin:0 0 16px; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:16px; }
+  .chip.warn { border-color:var(--amber-line); background:var(--amber-soft); color:#8a5107; }
+  .chip.bad { border-color:var(--red-line); background:var(--red-soft); color:var(--red); }
+  main { width:100%; min-width:0; max-width:1440px; margin:0 auto; padding:28px 30px 64px; }
+  h1 { font-size:24px; font-weight:600; letter-spacing:-0.02em; margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radius-3); padding:var(--sp-4) 18px; margin-bottom:var(--sp-4); box-shadow:var(--shadow-sm); }
   /* 看着像弹层的确认页——`<dialog open>` ＋ 纯 CSS 遮罩，行为仍是两步提交。
      Esc 关不掉（关得掉要靠 JS），所以弹层里必须有可见的「取消」链接；零 JS 红线没动。 */
-  .modal-veil { position:fixed; inset:0; background:rgba(15,23,42,.45); z-index:50;
+  .modal-veil { position:fixed; inset:0; background:rgba(30,27,46,.45); z-index:50;
                 display:flex; align-items:flex-start; justify-content:center; padding:40px 16px 24px; overflow:auto; }
   .modal-veil dialog[open] { position:relative; margin:0; width:100%; max-width:640px; border:1px solid var(--line);
-                             border-radius:12px; background:#fff; padding:20px 22px; color:var(--ink);
-                             box-shadow:0 20px 50px rgba(15,23,42,.25); }
+                             border-radius:var(--radius-3); background:var(--card); padding:20px 22px; color:var(--ink);
+                             box-shadow:var(--shadow-md); }
   .modal-veil dialog::backdrop { background:transparent; }
-  .scope-bar { background:#f0fdfa; border:1px solid #a7f3d0; color:#065f46; border-radius:12px; padding:10px 14px; margin-bottom:16px; font-size:14px; }
+  .scope-bar { background:var(--accent-tint); border:1px solid var(--accent-line); color:var(--ink); border-radius:var(--radius-3); padding:var(--sp-3) 14px; margin-bottom:var(--sp-4); font-size:var(--fs-3); }
   /* 简报材料块（屏 5 形状：紫左线浅底）；K7 加 .payload 投影盒；K6 加 .pipe 站盒。*/
-  .material { border-left:3px solid #8b5cf6; background:#f5f3ff; border-radius:6px; padding:8px 10px; font-size:13px; word-break:break-all; }
+  .material { border-left:3px solid var(--accent-line); background:var(--accent-tint); border-radius:6px; padding:8px 10px; font-size:13px; word-break:break-all; }
   /* 三站 .pipe 盒（屏 6 形状：盒+站间箭头+当前站 teal 描边+棒位徽标）与 violet 徽标；K7 加 .payload 投影盒。*/
   .pipe-row { display:flex; gap:8px; align-items:stretch; flex-wrap:wrap; margin-bottom:10px; }
-  .pipe { flex:1; min-width:150px; border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:#fff; position:relative; }
+  .pipe { flex:1; min-width:150px; border:1px solid var(--line); border-radius:var(--radius-2); padding:10px 12px; background:var(--card); position:relative; }
   .pipe.current { border:2px solid var(--teal); }
   .pipe .who { font-weight:700; font-size:14px; }
   .pipe .what { margin-top:4px; font-size:13px; color:var(--muted); }
   .pipe-badge { position:absolute; top:-9px; right:10px; background:var(--teal); color:#fff; border-radius:999px; font-size:11px; font-weight:700; padding:2px 8px; }
   .pipe-arrow { align-self:center; color:var(--muted); font-size:16px; }
-  .violet { background:#f5f3ff; color:#6d28d9; border:1px solid #ddd6fe; }
+  .violet { background:var(--accent-tint); color:var(--accent); border:1px solid var(--accent-line); }
   /* 按受众预览载荷的并排投影盒（屏 7 形状）。*/
   .payload-row { display:flex; gap:10px; align-items:stretch; flex-wrap:wrap; margin-top:8px; }
-  .payload { flex:1; min-width:260px; border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:#f8fafc; }
-  .payload .pbody { margin-top:6px; font-size:12px; white-space:pre-wrap; word-break:break-word; font-family:ui-monospace,Consolas,monospace; }
-  a.primary { display:inline-block; background:var(--teal); color:#fff; border-radius:8px; padding:8px 16px; font-size:14px; text-decoration:none; }
-  a.primary:hover { filter:brightness(1.08); }
+  .payload { flex:1; min-width:260px; border:1px solid var(--line); border-radius:var(--radius-2); padding:10px 12px; background:var(--subtle); }
+  .payload .pbody { margin-top:6px; font-size:12px; white-space:pre-wrap; word-break:break-word; font-family:var(--mono); }
+  a.primary { display:inline-block; background:var(--accent); color:#fff; border-radius:var(--radius-2); padding:8px 16px; font-size:14px; text-decoration:none; }
+  a.primary:hover { background:var(--accent-dark); }
   .row { display:flex; gap:16px; flex-wrap:wrap; }
-  .stat { flex:1; min-width:150px; background:#fff; border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .stat { flex:1; min-width:150px; background:var(--card); border:1px solid var(--line); border-radius:var(--radius-3); padding:14px 16px; }
   .stat .k { font-size:12px; color:var(--muted); }
-  .stat .v { font-size:22px; font-weight:700; margin-top:4px; }
-  .badge { display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700; }
-  .on { background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; }
-  .off { background:#fffbeb; color:var(--amber); border:1px solid #fde68a; }
+  .stat .v { font-size:22px; font-weight:600; margin-top:4px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:var(--radius-1); font-size:11px; font-weight:500; line-height:20px; white-space:nowrap; }
+  .on { background:var(--green-soft); color:var(--green); border:1px solid var(--green-line); }
+  .off { background:var(--amber-soft); color:var(--amber); border:1px solid var(--amber-line); }
   table { width:100%; border-collapse:collapse; font-size:14px; }
+  /* 单元格不写 width：th/td 写 width:100% 会让每格都要求占满整表宽，自动布局下列宽全乱
+     （2026-12-01 实测 /units 前三格 851/120/38px，工作区表右列被压成窄条换行）。列宽交给内容与 nowrap 表头。 */
   th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--muted); font-weight:600; font-size:12px; }
+  /* 表头浅暖灰（TeamGroma 商业表规范）：表头行落画布色、表脚汇总条同底。 */
+  th { background:var(--bg); color:var(--muted); font-weight:600; font-size:12px; white-space:nowrap; height:18px; }
+  tfoot td { background:var(--bg); border-top:1px solid var(--line); border-bottom:0; color:var(--muted); font-size:var(--fs-1); }
+  /* 数字对齐：表格/统计/徽标/等宽值强制 tabular-nums（TeamGroma 字阶规范）。 */
+  table, .stat, .chip, code, .badge { font-variant-numeric: tabular-nums; }
   /* 只有 anywhere/break-all 参与 min-content；break-word 不参与*/
-  code { background:#f1f5f9; padding:1px 5px; border-radius:4px; font-size:12px; overflow-wrap:anywhere; }
-  button { background:var(--teal); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-size:14px; cursor:pointer; }
-  button.ghost { background:#fff; color:var(--ink); border:1px solid var(--line); }
-  button.danger { background:#fff; color:var(--red); border:1px solid #fecaca; }
-  a.danger { display:inline-block; background:#fff; color:var(--red); border:1px solid #fecaca; border-radius:8px; padding:7px 12px; font-size:14px; }
+  code { background:var(--subtle); padding:1px 5px; border-radius:var(--radius-1); font-size:12px; overflow-wrap:anywhere; font-family:var(--mono); }
+  /* 命令/ID/SHA 深色等宽块（TeamGroma 命令行规范）：--sidebar 底 + 一键复制；
+     复制走事件委托（shell.js），这里只管形状。 */
+  .cmd-row { display:flex; gap:var(--sp-2); align-items:stretch; margin:8px 0; }
+  .cmd-box { flex:1; min-width:0; background:var(--sidebar); color:#efe9f8; border-radius:var(--radius-2); padding:10px 14px; font-size:var(--fs-1); font-family:var(--mono); overflow-x:auto; margin:0; white-space:pre-wrap; word-break:break-all; }
+  .cmd-copy { flex:none; background:var(--card); color:var(--muted); border:1px solid var(--line-strong); border-radius:var(--radius-2); padding:0 12px; font-size:var(--fs-1); cursor:pointer; font-family:inherit; }
+  .cmd-copy:hover { background:var(--subtle); color:var(--ink); }
+  /* Toast（无打扰反馈）：深色小块顶部浮现，180ms；读屏走 role=status。 */
+  .toast { position:fixed; top:18px; left:50%; transform:translateX(-50%) translateY(-10px); background:var(--sidebar); color:#fff; border:1px solid rgba(255,255,255,.16); padding:9px 16px; border-radius:var(--radius-2); font-size:var(--fs-1); font-weight:500; box-shadow:var(--shadow-md); opacity:0; pointer-events:none; transition:all 180ms ease; z-index:60; }
+  .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  /* 按钮三型（WEB-DESIGN §3.4）：实心清华紫 = 主动作，每视图一枚；ghost = 次动作；danger = 不可逆。
+     每页唯一那枚实心显式标 `.primary-btn`（默认样式不变，免得一键改掉 19 个模板的既有观感）；
+     多出来的实心由 tests/test_layout.py 逐页数并报红。 */
+  button { background:var(--accent); color:#fff; border:0; border-radius:var(--radius-2); padding:var(--sp-2) 14px; font-size:var(--fs-3); cursor:pointer; font-family:inherit; }
+  button:hover { background:var(--accent-dark); }
+  /* 链接形状的次动作：与 ghost 同形同阶，收在按钮体系里（正文行内跳转仍走裸链接样式）。 */
+  a.action { display:inline-block; background:var(--card); color:var(--ink); border:1px solid var(--line-strong); border-radius:var(--radius-2); padding:7px 12px; font-size:var(--fs-2); text-decoration:none; }
+  main a.action { color:var(--ink); text-decoration:none; }
+  a.action:hover { background:var(--subtle); }
+  a.primary-btn { display:inline-block; background:var(--accent); color:#fff; border:1px solid var(--accent); border-radius:var(--radius-2); padding:var(--sp-2) var(--sp-4); font-size:var(--fs-3); text-decoration:none; }
+  a.primary-btn:hover { background:var(--accent-dark); border-color:var(--accent-dark); }
+  button.ghost { background:var(--card); color:var(--ink); border:1px solid var(--line-strong); }  /* 显式 ghost 与默认同形，留着是为读得懂 */
+  button.ghost:hover { background:var(--subtle); color:var(--ink); }
+  button.danger { background:var(--card); color:var(--red); border:1px solid var(--red-line); }
+  button.danger:hover { background:var(--red-soft); }
+  a.danger { display:inline-block; background:var(--card); color:var(--red); border:1px solid var(--red-line); border-radius:var(--radius-2); padding:7px 12px; font-size:14px; text-decoration:none; }
+  a.danger:hover { background:var(--red-soft); }
+  /* 行内原地二次确认条（details 折面，零 JS）：第一下展开，第二下才提交。
+     确认条走琥珀底（预警语义），确认钮走 danger——跟原生弹窗相比不打断，跟直发相比多一步。 */
+  details.inline-confirm { display:inline-block; }
+  details.inline-confirm > summary { list-style:none; cursor:pointer; display:inline-block;
+    background:var(--card); color:var(--red); border:1px solid var(--red-line); border-radius:var(--radius-2);
+    padding:7px 12px; font-size:var(--fs-3); }
+  details.inline-confirm > summary::-webkit-details-marker { display:none; }
+  details.inline-confirm[open] > summary { margin-bottom:6px; }
+  .inline-confirm-body { display:flex; gap:var(--sp-2); align-items:center; flex-wrap:wrap; max-width:560px;
+    border:1px solid var(--amber-line); background:var(--amber-soft); border-radius:var(--radius-2);
+    padding:8px 10px; font-size:var(--fs-2); }
   /* 块级动作要离开文字流并自带视觉差——
      白底 ghost 混在成句的灰字里，人认不出那是个按钮。 */
   .block-head { display:flex; gap:10px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; margin-bottom:6px; }
   .block-actions { display:flex; gap:8px; align-items:center; }
-  button.reforge { background:var(--teal); color:#fff; border:0; border-radius:8px; padding:6px 12px; font-size:13px; }
-  .err { background:#fef2f2; border:1px solid #fecaca; color:#7f1d1d; padding:10px 12px; border-radius:8px; margin-bottom:16px; font-size:13px; }
-  .ok { background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; padding:10px 12px; border-radius:8px; margin-bottom:16px; font-size:13px; word-break:break-all; }
+  button.reforge { background:var(--accent); color:#fff; border:0; border-radius:var(--radius-2); padding:6px 12px; font-size:13px; }
+  button.reforge:hover { background:var(--accent-dark); }
+  .err { background:var(--red-soft); border:1px solid var(--red-line); color:var(--red); padding:10px 12px; border-radius:var(--radius-2); margin-bottom:16px; font-size:13px; }
+  .ok { background:var(--green-soft); border:1px solid var(--green-line); color:#146c4e; padding:10px 12px; border-radius:var(--radius-2); margin-bottom:16px; font-size:13px; word-break:break-all; }
+  /* 表单控件基形（TeamGroma .tg-input）：强边框、10px 圆角、聚焦清华紫 + 3px 淡紫聚焦环；
+     页面模板里逐控件的行内样式（min-width 等）依旧就地生效，只压不住这里的聚焦态。 */
+  input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), select, textarea {
+    border:1px solid var(--line-strong); border-radius:var(--radius-2); background:var(--card); color:var(--ink);
+    padding:6px 10px; font-size:var(--fs-3); font-family:inherit; }
+  input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):focus, select:focus, textarea:focus {
+    border-color:var(--accent); box-shadow:0 0 0 3px rgba(102,8,116,.10); outline:none; }
   .muted { color:var(--muted); font-size:13px; }
-  main a:not(.primary):not(.danger) { color:var(--teal); text-decoration:underline; }
-  main a:not(.primary):not(.danger):visited { color:var(--teal); }
+  /* 段间距离阶（WEB-DESIGN §2）：页内纵向间隔只在这三档里挑，不再手写 margin-top 数字。
+     2px/6px/10px/14px 这些半档值随逐页刀并到最近的一档。 */
+  .sep-1 { margin-top:var(--sp-1); }
+  .sep-2 { margin-top:var(--sp-2); }
+  .sep-3 { margin-top:var(--sp-3); }
+  .stack { display:flex; flex-direction:column; gap:var(--sp-1); }
+  .inline-row { display:flex; gap:var(--sp-1); align-items:center; flex-wrap:wrap; }
+  main a:not(.primary):not(.danger) { color:var(--accent); text-decoration:underline; }
+  main a:not(.primary):not(.danger):visited { color:var(--accent); }
   main a:not(.primary):not(.danger):hover { filter:brightness(.9); }
-  main a:not(.primary):not(.danger):focus-visible { outline:2px solid var(--teal); outline-offset:2px; }
+  main a:not(.primary):not(.danger):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   /* ⓘ 承载（PROPOSAL §4.0 承载一）。四处要一起看：
      ① 只写 :hover 就是 hover-only——键盘够不到，所以 tabindex="0" 配 :focus/:focus-visible 两条都留；
      ② 浮窗文本走 data-tip + attr()（纯 CSS，零 JS），同时调用点必须再给 title 与 aria-label，
@@ -102,16 +223,24 @@
           border-radius:50%; width:18px; height:18px; line-height:16px; text-align:center; font-size:12px;
           vertical-align:baseline; background:#fff; }
   .hint::after { content:attr(data-tip); display:none; position:absolute; left:0; top:1.5em; z-index:20;
-                 width:max-content; max-width:22em; padding:8px 10px; background:#0f172a; color:#fff;
-                 font-size:12px; font-weight:400; line-height:1.5; text-align:left; border-radius:8px;
+                 width:max-content; max-width:22em; padding:8px 10px; background:var(--sidebar); color:#fff;
+                 font-size:12px; font-weight:400; line-height:1.5; text-align:left; border-radius:var(--radius-2);
                  pointer-events:none; }
   .hint:hover::after, .hint:focus::after, .hint:focus-visible::after { display:block; }
   footer { text-align:center; color:var(--muted); font-size:12px; padding:24px; }
 </style>
 </head>
 <body>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 <div class="shell">
-<aside class="rail">
+<aside class="rail" id="sidebar">
+  <div class="rail-inner">
+  <div class="rail-head">
+    {{ brandmark(inverted=True) }}
+    <button class="icon-btn" id="collapseBtn" title="收起侧边栏 (Ctrl+\)" aria-label="收起侧边栏">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+    </button>
+  </div>
   {# 这个 <nav> 必须是文档里第一个 nav——
      契约由 tests/test_web.py 的 test_rail_is_the_first_nav_container 与
      test_the_navigation_has_six_entries 两条钉着。取法自 R17 起是"第一个 nav 标签（可带属性）
@@ -127,29 +256,46 @@
     <a class="{{ 'active' if here == url_for('observe_page') }}" href="{{ url_for('observe_page') }}" title="观测">观测</a>
     <a class="{{ 'active' if here == url_for('settings_page') }}" href="{{ url_for('settings_page') }}" title="设置">设置</a>
   </nav>
+  </div>
 </aside>
 <div class="content">
 <header>
-  <span class="brand"><a href="{{ url_for('about_page') }}">Groma</a> <span class="muted">v{{ app_version or "dev" }}</span></span>
+  <div class="topbar-left">
+    <button class="topbar-toggle" id="topbarToggle" title="展开/收起侧边栏 (Ctrl+\)" aria-label="切换侧边栏">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+    </button>
+    <span class="topbar-brand-slot" id="topbarBrand">{{ brandmark(compact=True) }}</span>
+    <span class="muted">v{{ app_version or "dev" }}</span>
+  </div>
 </header>
 <main>
   <div class="strip">
-    {# chip 分三组：库存（家底）/ 运行（此刻）/ 告警（要动手的）——原来的平铺一长串读不出轻重。 #}
-    <span class="chip">库存：工作区 <b>{{ registered|length }}</b> ｜ 协作主题 <b>{{ themes|length }}</b></span>
-    {% if report %}<span class="chip">库存：已采 <b>{{ report.counts.collected }}</b> ｜ 厂商清单 <b>{{ report.counts.vendor_db_sessions }}</b></span>{% endif %}
-    {% if paused %}<span class="chip warn">运行：已暂停</span>{% else %}<span class="chip">运行：采集中</span>{% endif %}
-    {% if report %}
-    <span class="chip warn">告警：漏采 <b>{{ report.counts.missing_from_collection }}</b> ｜ 未分类 <b>{{ report.coverage.unclassified }}</b></span>
-    {% if report.counts.undeclared_roots %}<span class="chip bad">告警：有根没申报 <b>{{ report.counts.undeclared_roots }}</b></span>{% endif %}
+    {# chip 三组，每组一枚组头（库存=家底 / 运行=此刻 / 告警=要动手的），组内不再重复前缀。
+       组头的字面固定，测试按「组头 + 组内 chip」取。 #}
+    <div class="chip-group"><span class="chip-head">库存</span>
+      <span class="chip">工作区 <b>{{ registered|length }}</b></span>
+      <span class="chip">协作主题 <b>{{ themes|length }}</b></span>
+      {% if report %}<span class="chip">已采 <b>{{ report.counts.collected }}</b></span>
+      <span class="chip">厂商清单 <b>{{ report.counts.vendor_db_sessions }}</b></span>{% endif %}
+    </div>
+    <div class="chip-group"><span class="chip-head">运行</span>
+      {% if paused %}<span class="chip warn">已暂停</span>{% else %}<span class="chip">采集中</span>{% endif %}
+    </div>
+    {% if report or classify_cause %}
+    <div class="chip-group"><span class="chip-head">告警</span>
+      {% if report %}<span class="chip warn">漏采 <b>{{ report.counts.missing_from_collection }}</b></span>
+      <span class="chip warn">未分类 <b>{{ report.coverage.unclassified }}</b></span>
+      {% if report.counts.undeclared_roots %}<span class="chip bad">有目录没纳入采集 <b>{{ report.counts.undeclared_roots }}</b></span>{% endif %}
+      {% endif %}
+      {% if classify_cause %}<span class="chip warn" title="{{ classify_cause.detail }}">{{ classify_cause.short }}</span>{% endif %}
+    </div>
     {% endif %}
-    {% if classify_cause %}<span class="chip warn">{{ classify_cause }}</span>{% endif %}
   </div>
-  {% if error %}<div class="err">{{ error }}</div>{% endif %}
-  {% if notice %}<div class="ok">{{ notice }}</div>{% endif %}
   {% block body %}{% endblock %}
 </main>
 <footer>本地运行 · 不上传 · 不写回 Harness ｜ <a href="{{ url_for('about_page') }}">关于</a></footer>
 </div>
 </div>
+<script src="{{ url_for('shell_js') }}" defer></script>
 </body>
 </html>

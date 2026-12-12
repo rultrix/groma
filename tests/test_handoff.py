@@ -142,7 +142,8 @@ class HandoffWebTests(unittest.TestCase):
         self.client = create_app(self.ws).test_client()
 
     def test_the_pending_handoff_is_visible_and_ignoring_keeps_it_silent(self) -> None:
-        body = self.client.get("/units").get_data(as_text=True)
+        # 时刻卡随主题 block 搬进详情页。
+        body = self.client.get("/units/" + self.unit_id).get_data(as_text=True)
         # 预览对齐，时刻卡改「检测到换 harness」句式，
         # 主按钮=「按最近 5 会话铸简报」（直投「现在投」退场，投递只留在预览页）。
         self.assertIn("检测到换 harness", body, "待办接力没挂可见面")
@@ -158,7 +159,7 @@ class HandoffWebTests(unittest.TestCase):
         response = self.client.post("/units/handoff/ignore",
                                     data={"path": self.ws.as_posix()})
         self.assertEqual(response.status_code, 303)
-        body = self.client.get("/units").get_data(as_text=True)
+        body = self.client.get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertNotIn("检测到换 harness", body, "忽略之后还挂着待办")
         self.assertFalse(surface.payload_path(self.ws).is_file())
         self.assertFalse((self.ws / "AGENTS.md").exists())

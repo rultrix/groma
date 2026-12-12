@@ -66,6 +66,10 @@ HOOK_HARNESSES = {"qoder-cn", "qoder"}
 CLAIM_MAX_ITEMS = 10
 CLAIM_MAX_CHARS = 8000
 
+# 工具与技能按 harness 各自安装；一句固定提醒，不按 harness 变、不列清单。
+LEG_CAVEAT = ("工具与技能因 harness 而异：接着上一棒干活前，先确认本 harness 具备"
+              "所需工具与技能；不具备就说明缺什么，不要假装能跑。")
+
 
 def block_of(unit_id: str, asset_id: str, body: str) -> str:
     """渲染标记块。块内不写任何本机指纹，见模块 docstring。"""
@@ -305,7 +309,64 @@ def scope_phrase(unit: dict) -> str:
     return "本机登记：%s" % (unit.get("name") or unit_id)
 
 
-def project_text(unit: dict, rows: list[dict], asset: dict, viewed_from: str) -> str:
+def _shown_ts(value: object) -> str:
+    from .timeformat import local_text
+
+    return local_text(value, fallback="—")
+
+
+def leg_lines(leg: dict | None) -> list[str]:
+    """接续段：最近 N 场 + 固定话术 + 上一场末尾原文（带锚点）+ 任务现场。"""
+    if not leg:
+        return []
+    lines = [
+        "## 接续：本工作区最近 %d 场" % leg.get("window", 0),
+        "",
+        "| harness | 会话 | 事件 | 止于 |",
+        "|---|---|---|---|",
+    ]
+    for item in leg.get("sessions") or []:
+        lines.append(
+            "| %s | `%s` | %s | %s |"
+            % (
+                item.get("harness") or "—",
+                item.get("session_id") or "—",
+                "—" if item.get("events") is None else item.get("events"),
+                _shown_ts(item.get("last_ts")),
+            )
+        )
+    lines += ["", LEG_CAVEAT, ""]
+    lines.append("### 上一场末尾原文（最后 %d 条人话，机器默认窗口，未经人圈选）"
+                 % leg.get("keep", 0))
+    tail = leg.get("tail")
+    if tail:
+        lines.append(
+            "> 锚点：`%s` · %s → %s · sha256 `%s`"
+            % (
+                tail["session_key"],
+                _shown_ts(tail.get("span_first_ts") or tail["from_ts"]),
+                _shown_ts(tail.get("span_last_ts") or tail["to_ts"]),
+                tail["quote_sha256"][:12],
+            )
+        )
+        lines += ["> " + line for line in str(tail.get("quote") or "").split("\n")]
+    else:
+        lines.append("（暂不可取：%s）" % (leg.get("degrade") or "本机还没有这台会话的原文"))
+    lines.append("")
+    if leg.get("commits") or leg.get("files"):
+        lines += ["### 任务现场", ""]
+        if leg.get("commits"):
+            lines.append("- 最近提交：")
+            lines += ["  - `%s`" % item for item in leg["commits"]]
+        if leg.get("files"):
+            lines.append("- 相关文件：")
+            lines += ["  - `%s`" % item for item in leg["files"]]
+        lines.append("")
+    return lines
+
+
+def project_text(unit: dict, rows: list[dict], asset: dict, viewed_from: str,
+                 leg: dict | None = None) -> str:
     """The per-workspace view: the whole Unit's map, plus what this folder carries.
 
     Only folder basenames appear -- never absolute paths, never content.
@@ -364,6 +425,8 @@ def project_text(unit: dict, rows: list[dict], asset: dict, viewed_from: str) ->
             lines += ["## 结论与引文", ""] + rendered
             if omitted:
                 lines += ["", "另见 CONTEXT.md：还有 %d 条结论未入载荷（预算内放不下或未核对）。" % omitted]
+    if leg:
+        lines += [""] + leg_lines(leg)
     return "\n".join(lines)
 
 # -- 载荷投影：载荷 = f(受众)，现算不是存储 -------------------------------
@@ -391,12 +454,13 @@ FOLD_MIN_SHARE = 0.5
 
 def project_text_for(unit: dict, rows: list[dict], asset: dict, viewed_from: str,
                      harness: str | None = None, role: str | None = None,
-                     viewer_session_ids: set[str] | None = None) -> str:
+                     viewer_session_ids: set[str] | None = None,
+                     leg: dict | None = None) -> str:
     """project_text 的受众版：角色视角句 + 净增益折叠；不传受众参数 = 原样。
 
     asset.json 一个字节都不改——投影是现算的；四件套与对外发布物不受影响。
     """
-    lines = project_text(unit, rows, asset, viewed_from).split("\n")
+    lines = project_text(unit, rows, asset, viewed_from, leg=leg).split("\n")
     view = ROLE_VIEWS.get(str(role or ""))
     if view:
         # 插在标题之后，只动投影产物，不动任何存储

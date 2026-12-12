@@ -1628,6 +1628,16 @@ class CatchupTests(unittest.TestCase):
         forced = catchup(self.root, force=True)
         self.assertFalse(forced["skipped"])
 
+    def test_reindex_runs_after_new_shards_land(self) -> None:
+        """采集写盘后重建索引：接续段读原文只走索引，不重建就停在上一轮。"""
+        add_source(self.root, "s", str(self.src), include=["projects"])
+        with mock.patch("lab.collect.collect_to_vault", return_value={"sessions_written": 2}), \
+                mock.patch("lab.collect.vault_mod.reindex", return_value={}) as spy, \
+                mock.patch("lab.collect.refresh_injection", return_value=None):
+            result = catchup(self.root)
+        self.assertTrue(spy.called, "采集写盘后没有重建索引")
+        self.assertEqual(result["reindex"]["sessions_written"], 2)
+
 
 class CoverageTests(unittest.TestCase):
     def setUp(self) -> None:

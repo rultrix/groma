@@ -34,7 +34,7 @@ class MarkGeometryTests(unittest.TestCase):
         parts = geometry((BRAND / "groma-mark.svg").read_text(encoding="utf-8"))
         self.assertEqual(len(parts["rect"]), 1, "徽标底要恰好一个圆角方形")
         self.assertIn('rx="56"', parts["rect"][0])
-        self.assertIn('fill="#0f766e"', parts["rect"][0], "主色必须是产品 token，不许另发明一版 teal")
+        self.assertIn('fill="#660874"', parts["rect"][0], "主色必须是产品 token（清华紫），不许另发明一版颜色")
         self.assertEqual(len(parts["line"]), 2, "十字要恰好两条基准线")
         for line in parts["line"]:
             self.assertIn('stroke="#ffffff"', line)

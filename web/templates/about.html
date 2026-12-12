@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% from "_ui.html" import flash %}
 {% block body %}
 <h1>关于 {{ identity_name }}</h1>
-<div class="muted" style="margin:-8px 0 14px">这一页只讲三件事：这是什么、它在你机器上的哪里、它会做什么和不会做什么。全部现读，不写没取过的数。</div>
+{{ flash(error, notice) }}
 
 <div class="card">
   <table>
@@ -47,12 +48,12 @@
     <span class="muted" style="align-self:center">「打开发布页」要先查成一次才有目标地址——本程序不自己拼 URL。</span>
     {% endif %}
   </div>
-  <div class="muted" style="margin-top:8px">上面这两个按钮是这一页唯一的出网点：不点就不联网，也没有后台定时检查。</div>
+  <div class="muted" style="margin-top:8px">上面这两个按钮是这一页唯一的出网点：不点就不联网。</div>
 </div>
 
 <div class="card" style="margin-top:14px">
   <h2 style="margin-top:0">问题报告要点</h2>
-  <div class="muted" style="margin-bottom:6px">手动选中复制即可（这一页没有脚本，也不会替你上传任何东西）。</div>
+  <div class="muted" style="margin-bottom:6px">手动选中复制即可。</div>
   <textarea readonly rows="6" style="width:100%">{{ identity_name }} {{ app_version or "dev" }}
 工作区根：{{ paths.workspace }}
 状态根：{{ paths.state }}

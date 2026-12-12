@@ -24,7 +24,8 @@ def run(args: list[str], cwd: str | Path | None = None, timeout: int = 3) -> sub
     cmd = ["git"] + (["-C", str(cwd)] if cwd is not None else []) + list(args)
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, errors="replace", timeout=timeout, check=False, **no_window()
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+            check=False, **no_window()
         )
     except (OSError, subprocess.SubprocessError):
         return None

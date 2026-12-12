@@ -1,10 +1,11 @@
 {% extends "base.html" %}
-{% from "_ui.html" import tip, handoff_moment %}
+{% from "_ui.html" import tip, handoff_moment, card_head, flash %}
 {% block body %}
 {# 「草稿」从标题退场；「删除草稿」动词随草稿一并退役。#}
-<h1>上下文资产</h1>
-<div class="muted" style="margin:-8px 0 14px">
-  按协作主题记账：一块＝一个主题，资产恒一份（单槽，写进它自己的家）。资产只含结构与出处——没有正文、没有 cwd、没有绝对路径。{{ tip("每份资产都写进它所属协作主题的家") }}
+<h1>资产</h1>
+{{ flash(error, notice) }}
+<div class="muted" style="margin:calc(-1 * var(--sp-2)) 0 var(--sp-3)">
+  资产只含结构与出处。{{ tip("每份资产都写进它所属协作主题的家") }}
 </div>
 
 {% for block in asset_blocks %}
@@ -13,7 +14,7 @@
     <div class="muted">
       {# 命名统一（M3/M4/Q3）：显示名唯一来源=topics 标签，工程键进 ⓘ。#}
       <strong>{{ block.display_name }}</strong>{{ tip("工程键 " ~ block.topic_id) }}
-      {% if block.home %} · 家 <code>{{ block.home }}</code>{% else %} · <b style="color:#b45309">还没有家目录</b>{% endif %}
+      {% if block.home %} · 家 <code>{{ block.home }}</code>{% else %} · <b style="color:var(--amber)">还没有家目录</b>{% endif %}
       · {{ block.members }} 个工作区 · {{ block.assets|length }} 份资产
     </div>
     {% if block.home %}
@@ -22,8 +23,9 @@
       <form method="post" action="{{ url_for('topic_reforge') }}">
         <input type="hidden" name="unit" value="{{ block.topic_id }}">
         <input type="hidden" name="from" value="assets">
-        {# 重铸按钮补悬停提示（P3 · M1 措辞对齐，不改按钮文字）。#}
-        <button type="submit" class="reforge" title="按主题说明重铸——没变不重铸；别人的资产绝不顶掉">重铸</button>
+        {# 重铸按钮补悬停提示（P3 · M1 措辞对齐，不改按钮文字）。
+       措辞审：按钮与护栏句「重铸」改「重建」，语义不变。#}
+        <button type="submit" class="reforge" title="按主题说明重建——没变不重建；别人的资产绝不顶掉">重建</button>
       </form>
     </span>
     {% endif %}
@@ -31,7 +33,7 @@
   {# 资产页顶部接力时机位（屏 5 note 点名）——与 units 接力卡同一张时刻卡
      （同一宏同一形状，同一套 detect_handoff 现成件）；无 pending 不渲染。#}
   {% if block.handoff %}
-  <div style="margin-top:10px">{{ handoff_moment(block.handoff, url_for('units_handoff_ignore')) }}</div>
+  <div style="margin-top:var(--sp-3)">{{ handoff_moment(block.handoff, url_for('units_handoff_ignore')) }}</div>
   {% endif %}
   {# 单资产账面——一主题恒一份四件套（单槽），历史折叠区退役，
      追溯唯一权威=下方重铸账本（母本 §13）。#}
@@ -39,10 +41,10 @@
     <tr><th>资产</th><th>状态</th><th>会话</th><th>事件</th><th>生成时间</th><th></th></tr>
     {% for a in block.assets %}
     <tr>
-      <td><strong>{{ a.title }}</strong><br><code>{{ a.asset_id }}</code></td>
-      <td>{% if a.asset_id in block.serving_ids %}<span class="badge on">服役中</span>
-          {% else %}<span class="badge off">未服役</span>{% endif %}
-        {% if a.claims %}<div class="muted" style="margin-top:4px">引文 {{ a.claims|length }} 条（{{ a.claims|selectattr("state","equalto","verified")|list|length }} 有效）</div>{% endif %}
+      <td><strong>{{ a.title }}</strong>{{ tip(a.asset_id) }}</td>
+      <td>{% if a.asset_id in block.serving_ids %}<span class="badge on">生效中</span>
+          {% else %}<span class="badge off">未生效</span>{% endif %}
+        {% if a.claims %}<div class="muted" style="margin-top:var(--sp-1)">引文 {{ a.claims|length }} 条（{{ a.claims|selectattr("state","equalto","verified")|list|length }} 有效）</div>{% endif %}
       </td>
       <td>{{ a.totals.sessions }}</td>
       <td>{{ a.totals.events }}</td>
@@ -55,10 +57,10 @@
           <button type="submit" class="ghost">导出 CONTEXT.md</button>
         </form>
         {% if a.claims %}
-        <form method="post" action="{{ url_for('assets_verify') }}" style="margin-top:6px">
+        <form method="post" action="{{ url_for('assets_verify') }}" style="margin-top:var(--sp-1)">
           <input type="hidden" name="asset_id" value="{{ a.asset_id }}">
           <input type="hidden" name="path" value="{{ block.home }}">
-          <button type="submit" class="ghost">核对锚点</button>
+          <button type="submit" class="ghost">核对引文</button>
         </form>
         {% endif %}
         {% else %}
@@ -67,16 +69,17 @@
       </td>
     </tr>
     {% endfor %}
-    {% if not block.assets %}<tr><td colspan="6" class="muted">本协作主题的家还没有资产——右上「重铸」铸第一份。</td></tr>{% endif %}
+    {% if not block.assets %}<tr><td colspan="6" class="muted">本协作主题的家还没有资产——右上「重建」铸第一份。</td></tr>{% endif %}
+    <tfoot><tr><td colspan="6">共 {{ block.assets|length }} 份资产 · 生效 {{ block.serving_ids|length }} 份</td></tr></tfoot>
   </table>
 
   {# 重铸账本摘要行——唯一权威=topic_reforges.jsonl（时刻/指纹/会话数/selection/skipped 全在账）。#}
   {% if block.reforges %}
   {% set latest = block.reforges[-1] %}
-  <div class="muted" style="margin-top:8px">重铸账本：共 {{ block.reforges|length }} 笔 · 最近笔 {{ latest.at|local_ts }} · <code>{{ (latest.asset_id or "—")[:12] }}</code> · 会话 {{ latest.sessions }}</div>
-  <details style="margin-top:6px">
+  <div class="muted" style="margin-top:var(--sp-2)">重建账本：共 {{ block.reforges|length }} 笔{{ tip("最近笔 " ~ (latest.at|local_ts) ~ " · " ~ (latest.asset_id or "—")[:12] ~ " · 会话 " ~ latest.sessions) }}</div>
+  <details style="margin-top:var(--sp-1)">
     <summary class="muted" style="cursor:pointer">最近 5 笔 ▸</summary>
-    <table style="margin-top:8px">
+    <table style="margin-top:var(--sp-2)">
       <tr><th>时刻</th><th>指纹</th><th>会话</th><th>带入引文</th><th>失效引文</th></tr>
       {% for r in block.reforges[-5:]|reverse %}
       <tr>
@@ -95,12 +98,38 @@
   </details>
   {% endif %}
 
+  {# 主张（claims）卡——从 /units 接力卡迁来（版式轮刀二·6a）：接力卡只讲接力，引文核对在本页。
+     列形：主张 / 持有位置 / 核对；violet = 角色与引用两族，语义不变。数据由 /assets 渲染上下文取（GET 现算）。 #}
+  <div class="claims-card">
+    {{ card_head("这份资产的主张") }}
+    {% if block.claims_rows %}
+    <table style="margin-top:var(--sp-1)">
+      <tr><th style="width:44%">主张</th><th>持有位置</th><th style="width:150px">核对</th></tr>
+      {% for c in block.claims_rows %}
+      <tr>
+        <td>{{ c.title }}</td>
+        <td>{% if c.kind == "活引用" %}<span class="badge violet">活引用</span> <code>{{ c.ref }}</code>{% if c.role %}（role: {{ c.role }}）{% endif %}
+            {% else %}<span class="badge on">冻结引文</span> <code>{{ c.ref }}</code>{% if c.sha %} · sha {{ c.sha }}{% endif %}{% if c.at %} · {{ c.at|local_ts }}{% endif %}{% endif %}</td>
+        <td>{% if c.ok %}<span class="badge on">{{ c.check }}</span>
+            {% else %}<span class="badge off">{{ c.check }}</span>{% if c.drift %}<div class="muted">读最新版即可；重建刷新快照</div>{% endif %}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}
+    <div class="muted" style="margin-top:var(--sp-1)">这份资产还没有主张。</div>
+    {% endif %}
+    <div class="claims-actions">
+      <a class="action" href="{{ url_for('evidence_page', unit=block.topic_id) }}">去会话详情选段引用</a>
+      <a class="action" href="{{ url_for('assets_page') }}#anchor-form">引用材料文件…</a>
+    </div>
+  </div>
+
   {# 屏 7：按受众预览载荷——现算投影（project_text_for：角色视角句+净增益折叠自动在内），
      asset.json 一个字节不动；无服役资产的块不渲染。盒序=主题见过的 harness（≤4，超出前 3+另有 N），
      无装载面的 harness 不出盒。#}
   {% if block.payload_boxes %}
-  <details style="margin-top:10px">
-    <summary class="muted" style="cursor:pointer">按受众预览载荷 ▸</summary>
+  <details style="margin-top:var(--sp-3)">
+    <summary class="muted" style="cursor:pointer">按受众预览注入内容 ▸</summary>
     <div class="payload-row">
       {% for b in block.payload_boxes %}
       <div class="payload">
@@ -110,8 +139,8 @@
       </div>
       {% endfor %}
     </div>
-    {% if block.payload_overflow %}<div class="muted" style="margin-top:6px">另有 {{ block.payload_overflow }} 个 harness 未展开。</div>{% endif %}
-    <div class="muted" style="margin-top:8px">投影是现算的（refresh 时按受众重渲染），资产本身不变——资产（证据池+claims）不动，载荷 = f(受众)。四件套与对外发布物不受投影影响。</div>
+    {% if block.payload_overflow %}<div class="muted" style="margin-top:var(--sp-1)">另有 {{ block.payload_overflow }} 个 harness 未展开。</div>{% endif %}
+    <div class="muted" style="margin-top:var(--sp-2)">预览是现算的（refresh 时按受众重渲染），资产本身不变——注入内容随受众而变；资产与对外发布物都不受影响。</div>
   </details>
   {% endif %}
 </div>
@@ -125,69 +154,71 @@
 <div class="card muted">
   {# 资产行「注入到这里」收口到主题页；注入跟随机器设置自动走。#}
   注入跟随机器设置自动走；<b>唯一手工动作=重新投放</b>。
-  两条护栏：<b>没变不重铸</b>；<b>别人的资产绝不顶掉</b>。
+  两条护栏：<b>没变不重建</b>；<b>别人的资产绝不顶掉</b>。
   <details>
     <summary>这两条怎么起作用</summary>
-    没变不重铸——证据集一样就跳过（指纹相同不写盘），不会每天造一份内容相同的资产；<br>
-    别人的资产绝不顶掉——只有当这个工作区当前的注入源<b>本来就是这个协作主题自己的</b>资产时，自动重铸才会接手。
+    没变不重建——证据集一样就跳过（指纹相同不写盘），不会每天造一份内容相同的资产；<br>
+    别人的资产绝不顶掉——只有当这个工作区当前的注入源<b>本来就是这个协作主题自己的</b>资产时，自动重建才会接手。
   </details>
 </div>
 
-<div class="card">
-  <div style="font-weight:700;margin-bottom:8px">给资产落一条引文（人工档）</div>
-  <div class="muted" style="margin-bottom:8px">
-    人给「结论句 + 会话键 + 时间区间」，工具只做定位、核对、渲染。落锚前整批核对——任何一条对不上，资产一个字节都不改。
-    会话键形如 <code>qoder:0f06e741-…</code>（vault 索引里的键）；时间区间用 UTC，如 <code>2026-11-20T03:11:02Z</code>。
-    落锚恒写当前槽资产——不再选资产。
+<div class="card" id="anchor-form">
+  {{ card_head("给资产落一条引文（人工档）") }}
+  {# 版式轮刀五：这一段原挤成一整块，「任何一条对不上，资产一个字节都不改」与主张卡下
+     「挂引文前整批核对，失败一个字节不改」是同一条护栏说了两遍——这里删半句，护栏字面保留在
+     主张卡下方（测试钉着那里）。拆开的是「怎么填」与「写到哪」。 #}
+  <div class="muted" style="margin-bottom:var(--sp-2)">
+    {{ tip("会话键形如 qoder:0f06e741-…（vault 索引里的键）；时间区间用 UTC，如 2026-11-20T03:11:02Z。") }}
   </div>
   <form method="post" action="{{ url_for('assets_anchor') }}">
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+    <div style="display:flex;gap:var(--sp-3);flex-wrap:wrap;align-items:center;margin-bottom:var(--sp-2)">
       <input name="title" placeholder="结论句（必填）" required
-             style="flex:1;min-width:260px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
+             style="flex:1;min-width:260px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
     </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+    <div style="display:flex;gap:var(--sp-3);flex-wrap:wrap;align-items:center">
       {# 屏4：会话详情块级「落锚」跳转过来时预填（anchor_prefill），不新增端点。#}
       {# 资产下拉退役——会话键按块平铺，服务端恒写当前槽。#}
       <select name="session_key"
-              style="flex:2;min-width:260px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
+              style="flex:2;min-width:260px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
         {% if anchor_prefill.session_key %}
         <option value="{{ anchor_prefill.session_key }}" selected>{{ anchor_prefill.session_key }}（自会话详情预填）</option>
         {% endif %}
-        <option value="" {% if not anchor_prefill.session_key %}disabled selected{% endif %}>选择会话（按当前槽资产依据列出的 vault 会话键）</option>
+        <option value="" {% if not anchor_prefill.session_key %}disabled selected{% endif %}>选择会话</option>
         {% for ab in asset_blocks %}{% for key in ab.anchor_keys %}{% if key != anchor_prefill.session_key %}
         <option value="{{ key }}">{{ key }}</option>
         {% endif %}{% endfor %}{% endfor %}
       </select>
-      <select name="preset" style="min-width:150px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
+      <select name="preset" style="min-width:150px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
         <option value="last-turn">末回合</option>
         <option value="last-5-min">末 5 分钟</option>
         <option value="last-30-min">末 30 分钟</option>
         <option value="custom" {% if anchor_prefill.from_ts %}selected{% endif %}>自定义区间</option>
       </select>
       <input name="from_ts" value="{{ anchor_prefill.from_ts }}" placeholder="起始 UTC（自定义时必填）"
-             style="flex:1;min-width:200px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
+             style="flex:1;min-width:200px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
       <input name="to_ts" value="{{ anchor_prefill.to_ts }}" placeholder="截止 UTC（自定义时必填）"
-             style="flex:1;min-width:200px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
+             style="flex:1;min-width:200px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
     </div>
     {% if anchor_prefill.quote %}
-    <div class="muted" style="margin-top:6px">将落引文（块内全文，来自会话详情预填）：<code>{{ anchor_prefill.quote[:160] }}{% if anchor_prefill.quote|length > 160 %}…{% endif %}</code></div>
+    <div class="muted" style="margin-top:var(--sp-1)">将落引文（块内全文，来自会话详情预填）：<code>{{ anchor_prefill.quote[:160] }}{% if anchor_prefill.quote|length > 160 %}…{% endif %}</code></div>
     {% endif %}
-    <div class="muted" style="margin-top:6px">预设窗口按 vault 里该会话最后一条记录的时刻算；自定义区间用 UTC（如 <code>2026-11-21T03:00:00Z</code>）。</div>
-    <details style="margin-top:8px">
-      <summary class="muted" style="cursor:pointer">或挂一条材料活引用（指针，不搬运正文）</summary>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px">
+    <div class="muted" style="margin-top:var(--sp-1)">{{ tip("预设窗口按 vault 里该会话最后一条记录的时刻算；自定义区间用 UTC。") }}</div>
+    <details style="margin-top:var(--sp-2)">
+      <summary class="muted" style="cursor:pointer">或挂一条材料活引用</summary>
+      <div style="display:flex;gap:var(--sp-3);flex-wrap:wrap;align-items:center;margin-top:var(--sp-2)">
         <input name="material_ref" placeholder="工作区相对路径，如 docs/tasks/W42.md"
-               style="flex:2;min-width:260px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
-        <select name="material_role" style="min-width:160px;padding:7px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px">
+               style="flex:2;min-width:260px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-3)">
+        <select name="material_role" style="min-width:160px;padding:var(--sp-1) var(--sp-2);border:1px solid var(--line);border-radius:var(--radius-2);font-size:var(--fs-2)">
           <option value="">角色（可留空）</option>
           <option value="task-spec">task-spec</option>
           <option value="review-notes">review-notes</option>
           <option value="release">release</option>
         </select>
       </div>
-      <div class="muted" style="margin-top:4px">与引文区间二选一或都挂，不许都不挂；只收工作区相对路径（绝对路径/凭据会拒）；落锚时算文件指纹，文件变了走诚实账不阻断。</div>
+      <div class="muted" style="margin-top:var(--sp-1)">与引文区间二选一或都挂，不许都不挂；只收工作区相对路径（绝对路径/凭据会拒）；挂引文时算文件指纹，文件变了走诚实账不阻断。</div>
     </details>
-    <div style="margin-top:12px"><button type="submit">落锚</button></div>
+    {# 卡内次动作：本页那枚实心是「重建」（§3.4 每视图实心 ≤1）。 #}
+    <div style="margin-top:var(--sp-3)"><button type="submit" class="ghost">挂引文</button></div>
   </form>
 </div>
 {% endblock %}

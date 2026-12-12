@@ -91,7 +91,7 @@ class CanonicalNamingTests(unittest.TestCase):
         self.assertEqual(handoff.replay_handoffs(self.ws)["created"], 0)
         self.assertEqual(topics.handoff_history(self.ws.as_posix()), [])
 
-        body = self._client().get("/units").get_data(as_text=True)
+        body = self._client().get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertNotIn("检测到换 harness", body)
         self.assertIn("最近 2 场都是同一 harness <code>qoder-cn</code>", body,
                       "连续场数按账面名数断了，或者显的不是 canonical 名")
@@ -102,7 +102,7 @@ class CanonicalNamingTests(unittest.TestCase):
         self.assertNotIn("qoder-projects", chips)
         self.assertNotIn("qoder-cache-projects", chips)
 
-        table = self._section(body, 'id="pipeline-roles"', "棒上的 claims")
+        table = self._section(body, 'id="pipeline-roles"', '</table>')  # 版式轮刀二：主张卡迁资产页（6a），section 终点随之改到接力卡末，原锚「这份资产的主张」见 git 历史
         self.assertEqual(table.count("<strong>qoder-cn</strong>"), 1, "角色表给一个工具列了两行")
         self.assertEqual(table.count('<select name="role_'), 1, table)
         self.assertIn('name="role_qoder-cn"', table, "表单字段跟着 canonical 名走")
@@ -110,7 +110,7 @@ class CanonicalNamingTests(unittest.TestCase):
         self.assertNotIn("qoder-cache-projects", table)
 
         # 账面名不消失：它仍是采集根的「来源」注记。
-        origins = self._section(body, "采集根：", "</div>")
+        origins = self._section(body, "采集目录：", "</div>")  # 刀八 术语审（申报→纳入采集），原句见 git 历史
         self.assertIn('<span class="badge off">qoder-projects</span>', origins)
         self.assertIn('<span class="badge off">qoder-cache-projects</span>', origins)
 
@@ -126,8 +126,8 @@ class CanonicalNamingTests(unittest.TestCase):
         self.assertEqual((detected["from_harness"], detected["to_harness"]), ("qoder-cn", "zcode"))
         self.assertEqual(detected["at"], T_NEW)
 
-        # 界面时刻卡（GET 零写入，先看页面再入账）
-        body = self._client().get("/units").get_data(as_text=True)
+        # 界面时刻卡（GET 零写入，先看页面再入账）——随主题 block 在详情页
+        body = self._client().get("/units/" + self.unit_id).get_data(as_text=True)
         self.assertIn("上一会话 <code>qoder-cn</code>", body)
         self.assertIn("新出现 <code>zcode</code> 会话", body)
         self.assertNotIn("<code>zcode-rollout</code>", body)
@@ -172,11 +172,11 @@ class CanonicalNamingTests(unittest.TestCase):
         self.assertNotIn("error=", response.headers["Location"])
         self.assertEqual(topics.pipeline_roles(self.unit_id)["roles"], {"zcode": "施工"})
 
-        body = self._client().get("/units").get_data(as_text=True)
-        self.assertIn("推导现读：最近会话 <b>zcode</b>（施工 完成）⇒ 下一站 <b>验收</b>", body,
+        body = self._client().get("/units/" + self.unit_id).get_data(as_text=True)
+        self.assertIn("推导现读：最近会话 zcode（施工 完成）⇒ 下一站 验收", body,  # 刀四：推导现读收进 ⓘ，纯文本进 data-tip，原句见 git 历史
                       "棒位没按 canonical 名查到表——按账面名 zcode-rollout 查表是查不到的")
-        self.assertIn("下一棒：<b>验收</b>（站）· 还没人持棒", body)
-        table = self._section(body, 'id="pipeline-roles"', "棒上的 claims")
+        self.assertIn("下一棒：<b>验收</b>（站）· 负责人未定", body)  # 刀四 术语审，原句见 git 历史
+        table = self._section(body, 'id="pipeline-roles"', '</table>')  # 版式轮刀二：主张卡迁资产页（6a），section 终点随之改到接力卡末，原锚「这份资产的主张」见 git 历史
         self.assertIn("<strong>zcode</strong>", table)
         self.assertIn('<span class="badge violet">施工</span>', table)
         self.assertIn('name="role_zcode"', table)
@@ -255,7 +255,7 @@ class CanonicalNamingTests(unittest.TestCase):
         inject_theme(self.unit_id, asset["asset_id"])
 
         body = self._client().get("/assets").get_data(as_text=True)
-        self.assertIn("按受众预览载荷 ▸", body, "按受众预览没渲染——账面名在装载面表里查不到")
+        self.assertIn("按受众预览注入内容 ▸", body, "按受众预览没渲染——账面名在装载面表里查不到")  # 刀二 术语审（载荷→注入内容），原句见 git 历史
         self.assertEqual(body.count("① 给 qoder-cn"), 1, body.count("① 给 qoder-cn"))
         self.assertNotIn("① 给 qoder-projects", body)
         self.assertNotIn("① 给 qoder-cache-projects", body)

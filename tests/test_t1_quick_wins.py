@@ -61,7 +61,8 @@ class QuickWinsTests(unittest.TestCase):
         inject_unit(self.root, self.asset_id, faces=["claude-md"], allow_project_files=True)
 
     def _theme_page(self) -> str:
-        return self.client.get("/units").get_data(as_text=True)
+        # hero / 投递徽标随主题 block 搬进详情页。
+        return self.client.get("/units/" + self.unit_id).get_data(as_text=True)
 
     def test_q1_inject_dropdown_defaults_to_the_serving_asset_with_a_badge(self) -> None:
         """改写，注入源 ≡ 服役资产——select 下拉与
@@ -80,7 +81,7 @@ class QuickWinsTests(unittest.TestCase):
         行徽标只余 服役中/未服役 两态，/assets/delete 路由 404。"""
         self._serve()
         body = self.client.get("/assets").get_data(as_text=True)
-        self.assertIn("服役中", body)
+        self.assertIn("生效中", body)  # 刀三 术语审（服役中→生效中），原句见 git 历史
         self.assertNotIn("删除草稿", body)
         self.assertNotIn("历史", body)
         response = self.client.get("/assets/delete?asset_id=asset-nope")
@@ -140,10 +141,23 @@ class QuickWinsTests(unittest.TestCase):
 
     def test_q7_overview_chips_are_grouped_and_carry_a_cause_sentence(self) -> None:
         body = self.client.get("/").get_data(as_text=True)
-        self.assertIn("库存：", body)
-        self.assertIn("运行：", body)
-        self.assertIn("告警：", body)
+        # 版式轮刀一：chip 组头化——组头一枚、组内不再逐枚带「库存：/运行：/告警：」前缀。
+        for head in ("库存", "运行", "告警"):
+            self.assertIn('<span class="chip-head">%s</span>' % head, body, "缺组头：%s" % head)
+        for prefixed in (">库存：", ">运行：", ">告警："):
+            self.assertNotIn(prefixed, body, "组内 chip 又带回了旧前缀：%s" % prefixed)
         self.assertIn("未分类", body)
+
+    def test_the_cause_chip_stays_short_and_carries_the_full_sentence_in_its_tooltip(self) -> None:
+        """告警 chip 常驻面只放短句，整句成因进 title；观测量本身仍在同一格。"""
+        body = self.client.get("/").get_data(as_text=True)
+        self.assertIn('title="未分类 1 条：还没有跑过一次归类">未分类 1</span>', body,
+                      "chip 可见面不是短句、或整句成因没进 title——长句会把横条上别的东西挤出去")
+
+    def test_no_decorative_emoji_on_observe_action(self) -> None:
+        body = self.client.get("/observe").get_data(as_text=True)
+        self.assertNotIn("🔄", body, "观测页按钮又挂回装饰 emoji")
+        self.assertIn("重建索引与观测页", body)
 
     def test_q8_inject_apply_requires_confirmation_and_shows_the_faces(self) -> None:
         """改写，确认页/apply 不再有资产选择（注入源 ≡ 服役资产）——两步流形状不变，POST 形状变化仅限「不再读 asset_id」。
@@ -156,7 +170,7 @@ class QuickWinsTests(unittest.TestCase):
         confirm = self.client.get("/unit/inject/confirm?unit=%s&path=%s"
                                   % (self.unit_id, self.root)).get_data(as_text=True)
         self.assertIn("确认注入", confirm)
-        self.assertIn("hook 载荷（Qoder）", confirm)  # the fixture's harness is qoder-cn → hook only
+        self.assertIn("hook 注入内容（Qoder）", confirm)  # 刀二 术语审（载荷→注入内容），原句见 git 历史；the fixture's harness is qoder-cn → hook only
         self.assertIn("confirm", confirm)
         # and only confirm=1 really writes
         self.assertEqual(self.client.post("/unit/inject/apply", data={

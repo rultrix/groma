@@ -93,6 +93,44 @@ def locate(vault_root: Path, session_key: str, from_ts: str, to_ts: str) -> dict
     }
 
 
+def tail_window(vault_root: Path, session_key: str, keep: int = 20,
+                kinds: tuple[str, ...] = ("message",), max_chars: int = 4000) -> dict:
+    """A session's last `keep` records of the given kinds, as an anchorable quote.
+
+    Only `text` from the requested record types is kept: tool calls carry no prose
+    and chain-of-thought lives in `reasoning`, not `text`. Budget is honoured by
+    dropping the oldest record whole -- a quote is never cut mid-record.
+    """
+    index = vault.read_index(vault_root)
+    entry = _session_entry(index, session_key)
+    picked: list[tuple[str, str]] = []
+    for item in _shard_records(index, entry):
+        if str(item.get("type") or "") not in kinds:
+            continue
+        text = str(item.get("text") or "").strip()
+        stamp = str(item.get("ts_utc") or "")
+        if not text or not stamp:
+            continue
+        picked.append((stamp, text))
+    picked.sort(key=lambda pair: _instant(pair[0]))
+    picked = picked[-keep:]
+    while len(picked) > 1 and sum(len(text) + 1 for _, text in picked) > max_chars:
+        picked.pop(0)
+    if not picked:
+        raise LabError("上一场末尾没有可引用的正文：%s" % session_key)
+    quote = "\n".join(text for _, text in picked)
+    return {
+        "session_key": session_key,
+        "from_ts": picked[0][0],
+        "to_ts": picked[-1][0],
+        "quote": quote,
+        "quote_sha256": quote_sha256(quote),
+        "records": len(picked),
+        "span_first_ts": picked[0][0],
+        "span_last_ts": picked[-1][0],
+    }
+
+
 def make_claim(found: dict, title: str) -> dict:
     """The asset-side shape of one claim. `quote` is the only field carrying
     conversation text -- every other field is structure or provenance."""

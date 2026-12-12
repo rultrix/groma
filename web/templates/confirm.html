@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{% from "_ui.html" import flash %}
 {% block body %}
 <h1>{{ title }}</h1>
+{{ flash(error, notice) }}
 <div class="muted" style="margin:-8px 0 14px">
   本页不改任何东西；执行要点下面的按钮。
   {# C1：删「这是两步操作的第二步之前」——模式自述，用户在这页看见的就是"要不要点下面那个按钮"。 #}

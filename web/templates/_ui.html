@@ -10,6 +10,45 @@
 <span class="hint" tabindex="0" data-tip="{{ text }}" title="{{ text }}" aria-label="说明：{{ text }}">ⓘ</span>
 {%- endmacro %}
 
+{# 品牌标（BrandMark 规范）：GR 方形徽章 + 字标链接（到关于页）+ 一颗 6px 静态金点。
+   徽章与字标两态：inverted 用于深色侧栏（徽章白玻璃底、字标白字），
+   默认浅色（徽章淡紫底、字标墨色）；compact 不带金点（顶栏紧凑槽用——
+   金点全站只出现一次，第二颗就成花哨了）。 #}
+{% macro brandmark(inverted=False, compact=False) -%}
+<span class="brand{{ ' inv' if inverted }}">
+  <span class="brand-icon{{ ' inv' if inverted }}" aria-hidden="true">GR</span>
+  <a class="brand-word" href="{{ url_for('about_page') }}">Groma</a>
+  {%- if not compact %}<span class="brand-dot" aria-hidden="true"></span>{% endif %}
+</span>
+{%- endmacro %}
+
+{# 命令/ID/SHA 深色等宽块：--sidebar 底 + 一键复制（shell.js 事件委托，零内联事件）。
+   text 只收纯文本；同一段文本既是展示体也是复制源（data-copy），两边不许写两份。 #}
+{% macro cmd_block(text) -%}
+<div class="cmd-row">
+  <pre class="cmd-box"><code>{{ text }}</code></pre>
+  <button class="cmd-copy" type="button" data-copy="{{ text }}">复制</button>
+</div>
+{%- endmacro %}
+
+{# 卡头（WEB-DESIGN §3.1）：一行 16px/700 标题 + 至多一行 13px 副题 + 右侧主动作槽。
+   标题与副题只收纯文本；主动作由调用方以 `caller()` 传 `<form>`/`<a>`（按钮三型见 base.html）。
+   副题由调用方控制长度——本宏不做截断，超长由测试报。 #}
+{% macro card_head(title, subtitle=None) -%}
+<div class="card-head">
+  <div class="card-head-main">
+    <div class="card-title">{{ title }}</div>
+    {% if subtitle %}<div class="card-sub muted">{{ subtitle }}</div>{% endif %}
+  </div>
+  {% if caller is defined %}<div class="card-actions">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{# chip 组头（WEB-DESIGN §3.5）：strip 每组一枚组头，组内 chip 由调用方传入。 #}
+{% macro stat_chip(label) -%}
+<div class="chip-group"><span class="chip-head">{{ label }}</span>{{ caller() }}</div>
+{%- endmacro %}
+
 {# 时刻卡（屏 5）：units 接力卡与 assets 页顶部共用同一形状（同一宏，不复制两份）。
    句式/触发判据行照屏 5；主按钮=「按最近 5 会话铸简报」（链预览页），
    直投「现在投」退场——投递动作只留在预览页；「忽略这一次」ghost 保留（POST 路由原样）。#}
@@ -17,7 +56,7 @@
 <div class="ok">
   <b>检测到换 harness：</b>上一会话 <code>{{ card.from }}</code>（{{ card.prev_key or "—" }} · {{ card.prev_at|local_ts }}），新出现 <code>{{ card.to }}</code> 会话
   <div class="muted" style="margin-top:4px">工作区 {{ card.ws_name }} · 触发判据：digest 中同工作区出现新 harness 的首个会话（每会话都带 harness 字段，无需新采集）</div>
-  <div class="muted" style="margin-top:6px">简报这样铸（铸好后自动投给 {{ card.to }} 的装载面，从 {{ card.ws_name }}）：</div>
+  <div class="muted" style="margin-top:6px">简报这样铸（铸好后自动投给 {{ card.to }} 的注入位置，从 {{ card.ws_name }}）：</div>
   <div style="display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap">
     <a class="primary" href="{{ url_for('units_handoff_preview', path=card.path) }}">按最近 5 会话铸简报</a>
     <form method="post" action="{{ ignore_action }}">
@@ -32,9 +71,9 @@
    四段=build_brief 现算（GET 零写入）；材料行=.material 块（快照态现算：sha 对上=未变）；
    「为什么读」行仅当数据带用途字段才渲染——现数据没有，不造句。#}
 {% macro relay_brief_card(card) -%}
-<div style="border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-top:8px;background:#fff">
+<div style="border:1px solid var(--line-strong);border-radius:8px;padding:10px 12px;margin-top:8px;background:var(--card)">
   <div><b>接力简报：{{ card.from }} → {{ card.to }} · {{ card.ws_name }}</b>
-    {% if card.fresh %}<span class="badge on">新鲜</span>{% else %}<span class="badge off">历史棒</span>{% endif %}</div>
+    {% if card.fresh %}<span class="badge on">新鲜</span>{% else %}<span class="badge off">历史交接</span>{% endif %}</div>
   <div style="margin-top:8px;font-size:13px">
     <div><b>进行到哪：</b>{{ card.progress|join("；") or "（窗口里没有会话）" }}</div>
     <div><b>最近决策：</b>{{ card.claims|join("；") or "（无）" }}</div>
@@ -43,8 +82,14 @@
   </div>
   {% for m in card.material_blocks %}
   <div class="material" style="margin-top:8px">
-    📋 <code>{{ m.path }}</code>（{% if m.role %}role: {{ m.role }} · {% endif %}ws-rel · 快照 {{ m.snapshot }} √ {{ m.state }}）
+    <code>{{ m.path }}</code>（{% if m.role %}role: {{ m.role }} · {% endif %}ws-rel · 快照 {{ m.snapshot }} √ {{ m.state }}）
   </div>
   {% endfor %}
 </div>
+{%- endmacro %}
+
+{# 页内提示条：紧跟在各页 h1 之后（错误/提示贴着内容，而不是压在标题上方）。 #}
+{% macro flash(error, notice) -%}
+{% if error %}<div class="err">{{ error }}</div>{% endif %}
+{% if notice %}<div class="ok">{{ notice }}</div>{% endif %}
 {%- endmacro %}

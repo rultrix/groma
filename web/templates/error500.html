@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "_ui.html" import flash %}
+{% block body %}
+<h1>出错了</h1>
+{{ flash(error, notice) }}
+<div class="scope-bar">
+  这一页没打开。下一步：回<a href="{{ url_for('index') }}">概览</a>重试；想看看系统哪里对不上，去<a href="{{ url_for('gaps_page') }}">采集缺口</a>。反复出现就把「关于」页的报告要点发出来。
+</div>
+{% endblock %}

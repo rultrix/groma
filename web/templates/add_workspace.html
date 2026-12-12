@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_ui.html" import card_head, flash, tip %}
+{% block body %}
+<h1>添加工作区</h1>
+{{ flash(error, notice) }}
+<div class="modal-veil">
+  <dialog open>
+    {{ card_head("添加工作区") }}
+    <form method="post" action="{{ url_for('workspaces_add') }}"
+          style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px">
+      <input type="hidden" name="from" value="workspaces_new">
+      <input name="path" maxlength="260" value="{{ prefill.path }}"
+             placeholder="本地目录绝对路径（无需 git）" required
+             {% if prefill.path %}autofocus{% endif %}
+             style="flex:1;min-width:300px;padding:7px;border:1px solid var(--line-strong);border-radius:8px;font-size:14px">
+      {{ tip("只登记到本机；挂不挂协作主题，之后由你决定。") }}
+      <button type="submit">添加</button>
+    </form>
+    <div class="muted" style="margin-top:12px"><a href="{{ url_for('discover_page') }}">取消，← 返回</a></div>
+  </dialog>
+</div>
+{% endblock %}
